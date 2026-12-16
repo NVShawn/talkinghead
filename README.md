@@ -88,6 +88,22 @@ avatar.speak("speech.wav", "out2.mp4", emotion="happy", head_motion=1.2, gesture
 - **Small**: the real-time model set is a 172.9 MB download (Core ML) or 168 MB (ONNX for TensorRT); the full-quality set is 248 MB.
 - **Lip sync close to the original Ditto, not equal to it**: see [Measured](#measured) for what was measured on which build.
 
+## Stream speech frames without writing a video file
+
+`Avatar.speak_frames()` takes the same speech and motion options as `speak()`, but yields full, composited RGB frames instead of muxing an MP4. It accepts a **finished audio clip**, not a live audio input: the first `next()` analyzes the clip and computes its motion, then renders the first batch. Later batches are rendered only as the consumer advances. Frames are independent `uint8` NumPy arrays (`height, width, 3`); no encoder, frame queue or output file is required.
+
+```python
+from contextlib import closing
+from ampixa_talkinghead import Avatar
+
+avatar = Avatar("photo.jpg")  # reuse for successive clips, not concurrent renders
+with closing(avatar.speak_frames("reply.wav")) as frames:
+    for index, rgb in enumerate(frames):
+        send_frame(rgb, pts=index, time_base=(1, 25))  # your display or transport
+```
+
+The iterator does not sleep or send audio. For synchronized playback, send the original audio separately and present frame `i` at `i / 25` seconds from that audio's start. `closing` releases the paste-back workers promptly even if the viewer disconnects early. File exports still use `speak()` and its parallel encoder.
+
 ## Silent clips for chat avatars
 
 Generate these once from the same closed-mouth photo you use for speech:

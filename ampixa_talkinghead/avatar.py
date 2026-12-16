@@ -27,7 +27,7 @@ import numpy as np
 
 from . import renderers, weights
 from ._ambient import ambient_keypoints
-from ._compositor import Compositor
+from ._compositor import Compositor, PutBack
 from .detector import FaceLandmarks
 from .gestures import auto_gestures, gesture_offsets
 from .ops.audio2motion import Audio2Motion
@@ -296,11 +296,40 @@ class Avatar:
                    "dur": seconds, "amp": degrees}.
         seed: motion sampling seed (same seed + inputs = same video).
         """
-        if head_motion is None:
-            head_motion = 1.0 if self.info["is_image_flag"] else 0.0
         out = Path(out)
         out.parent.mkdir(parents=True, exist_ok=True)
         t0 = time.perf_counter()
+        n, keypoints = self._prepare_speech(audio, emotion, head_motion, gestures, seed)
+        t1 = time.perf_counter()
+        stats = self._render_video(n, keypoints, out, str(audio))
+        log.info("speak: %d frames, audio+motion %.1f s, render %.1f s (%.1f ms/frame loop, %s)", n, t1 - t0,
+                 stats["render_s"], stats["ms_per_frame"], self.backend)
+        self.last_stats = {"frames": n, "audio_motion_s": round(t1 - t0, 2), **stats, "backend": self.backend,
+                           "renderer_attempts": list(self._render.attempts)}
+        return out
+
+    def speak_frames(self, audio, emotion=None, head_motion=None, gestures=None, seed=1):
+        """Yield owned HxWx3 uint8 RGB frames, in order at 25 fps (PTS = index / 25).
+
+        Takes a complete audio clip, as speak() does. Pull-driven, no encoding or
+        playback clock. Close the generator if abandoning it before exhaustion.
+        Consume one render at a time per Avatar.
+        """
+        n, keypoints = self._prepare_speech(audio, emotion, head_motion, gestures, seed)
+        if self._render is None:
+            self._render, self.backend = renderers.create(self.renderer_choice)
+        paste = PutBack()
+        try:
+            for k, img in self._render_crops(n, keypoints):
+                yield paste(self.info["img_rgb_lst"][k], paste.to_hwc(img.astype(np.float16)),
+                            self.info["M_c2o_lst"][k])
+        finally:
+            if paste.pool:
+                paste.pool.shutdown()
+
+    def _prepare_speech(self, audio, emotion, head_motion, gestures, seed):
+        if head_motion is None:
+            head_motion = 1.0 if self.info["is_image_flag"] else 0.0
         wav, _ = librosa.load(str(audio), sr=SR)
         if len(wav) == 0:
             raise ValueError(f"{audio} contains no audio")
@@ -316,7 +345,6 @@ class Avatar:
             else:
                 self._motion = _TorchOneStepMotion(lambda: self._noise())
         motion = self._motion_seq(feat, _emotion(emotion, self.kw["emo"]))
-        t1 = time.perf_counter()
         spec = []
         if gestures == "auto":
             spec = auto_gestures(str(audio), 1.0, seed=seed)
@@ -328,12 +356,7 @@ class Avatar:
         def keypoints(i, src):
             return ms(self.info["x_s_info_lst"][src], motion[i], **gest[i])
 
-        stats = self._render_video(len(motion), keypoints, out, str(audio))
-        log.info("speak: %d frames, audio+motion %.1f s, render %.1f s (%.1f ms/frame loop, %s)", n, t1 - t0,
-                 stats["render_s"], stats["ms_per_frame"], self.backend)
-        self.last_stats = {"frames": n, "audio_motion_s": round(t1 - t0, 2), **stats, "backend": self.backend,
-                           "renderer_attempts": list(self._render.attempts)}
-        return out
+        return len(motion), keypoints
 
     def blink(self, out, duration=4.0, *, seed=1):
         """Render a silent, loopable MP4 from a photo: blink without moving the head or mouth.
@@ -455,13 +478,11 @@ class Avatar:
             output.replace(out)
         return stats
 
-    def _composite_video(self, n, keypoints, video):
+    def _render_crops(self, n, keypoints):
         info = self.info
         photo = info["is_image_flag"]
-        comp = Compositor(video, [(info["img_rgb_lst"][0], info["M_c2o_lst"][0])] if photo else [])
         render, n_src = self._render, len(info["x_s_info_lst"])
         f_s_lst = info["f_s_lst"]
-        t0 = time.perf_counter()
         try:
             batch = render.batch
             for first in range(0, n, batch):
@@ -472,14 +493,24 @@ class Avatar:
                 f_s = [f_s_lst[0]] * len(src) if photo else [f_s_lst[k].astype(np.float32) for k in src]
                 imgs = render(f_s, np.concatenate([k[0] for k in kp]).astype(np.float32),
                               np.concatenate([k[1] for k in kp]).astype(np.float32))
-                for k, img in zip(src, imgs):
-                    comp.composite(k, img, None if photo else (info["img_rgb_lst"][k], info["M_c2o_lst"][k]))
-            self.backend = render.backend
+                self.backend = render.backend
+                yield from zip(src, imgs)
+        except Exception:
+            if render.active is None:
+                self._render, self.backend = None, None
+            raise
+
+    def _composite_video(self, n, keypoints, video):
+        info = self.info
+        photo = info["is_image_flag"]
+        comp = Compositor(video, [(info["img_rgb_lst"][0], info["M_c2o_lst"][0])] if photo else [])
+        t0 = time.perf_counter()
+        try:
+            for k, img in self._render_crops(n, keypoints):
+                comp.composite(k, img, None if photo else (info["img_rgb_lst"][k], info["M_c2o_lst"][k]))
             loop_s = time.perf_counter() - t0
             comp.close()
         except BaseException:
-            if render.active is None:
-                self._render, self.backend = None, None
             try:
                 comp.abort()
             except OSError:
