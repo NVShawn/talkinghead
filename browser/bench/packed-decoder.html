@@ -1,0 +1,70 @@
+<!doctype html><meta charset="utf-8"><title>8-bit decoder storage experiment</title>
+<p>Benchmark only. Each decoder uses the same synthesized audio and motion. FP8 and INT8 refer to weight storage; neither graph requests 8-bit convolution. No automatic fallback can mask a failed comparison.</p>
+<button id="run">Run comparison</button> <span id="clips"></span><pre id="out"></pre>
+<script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/ort.webgpu.min.js"></script>
+<script type="module">
+import {Engine} from '../web/engine.js';
+import {LocalVoice,wave} from '../web/text-playback.js';
+import {faceError,loadMixedDecoder} from '../web/mixed-decoder.js';
+const log=s=>document.querySelector('#out').textContent+=s+'\n';
+const asset=async name=>{const r=await fetch('../web/models/'+name);if(!r.ok) throw Error(`Missing ${name}; generate the benchmark assets first`);return new Uint8Array(await r.arrayBuffer());};
+const options={executionProviders:[{name:'webgpu',preferredLayout:'NHWC'}],preferredOutputLocation:{img:'gpu-buffer'}};
+const equal=(a,b)=>a.length===b.length && a.every((v,i)=>v===b[i]);
+document.querySelector('#run').onclick=async function(){
+  this.disabled=true;
+  const engine=new Engine(),voice=new LocalVoice(),samples=new Map();
+  try {
+    await Promise.all([engine.init(),voice.init()]);
+    const second=new URLSearchParams(location.search).get('case')==='2';
+    const portrait=second?'face04':'face06',text=second?'Five bright blue boxes!':'Bob bought two purple mugs.';
+    const photo=await fetch(`../../examples/faces/${portrait}.jpg`); if(!photo.ok) throw Error('Missing portrait');
+    await engine.register(await photo.blob()); log(`${portrait}: ${text}`);
+    const audio=wave(await voice.synthesize(text),voice.sampleRate);
+    const device=ort.env.webgpu.device,reference=engine.sessions.get('decoder');
+    const published=await asset('decoder.onnx');
+    let plan; const links=[];
+    for(const mode of ['fp32','fp16','fp8','int8']) {
+      log(`Rendering ${mode}…`);
+      const candidate=mode==='fp32'?reference:mode==='fp16'?await loadMixedDecoder(ort,published,new URL('../web/',location.href)):
+        await ort.InferenceSession.create(await asset(`decoder-${mode}.onnx`),options);
+      let i=0,firstError,worstRMS=0,worstMax=0;const ms=[];
+      try {
+        engine.sessions.set('decoder',{async run(feeds){
+          // Exclude outstanding warp commands from decoder-only timing.
+          await device.queue.onSubmittedWorkDone();
+          const start=performance.now(),r=await candidate.run(feeds);
+          try {
+            await device.queue.onSubmittedWorkDone(); if(i>=2) ms.push(performance.now()-start);
+            if(i%8===0){
+              if(mode==='fp32'){
+                const size=r.img.size*4;
+                const buf=device.createBuffer({size,usage:GPUBufferUsage.COPY_SRC|GPUBufferUsage.COPY_DST});
+                samples.set(i,buf);const cmd=device.createCommandEncoder();cmd.copyBufferToBuffer(r.img.gpuBuffer,0,buf,0,size);device.queue.submit([cmd.finish()]);
+              } else {
+                const err=await faceError(device,{gpuBuffer:samples.get(i)},r.img); if(!i) firstError=err;
+                worstRMS=Math.max(worstRMS,err.rms);worstMax=Math.max(worstMax,err.max);
+              }
+            }
+            i++;return r;
+          } catch(e){r.img.dispose();throw e;}
+        }});
+        const clip=await engine.speak(audio,{renderer:'neural',seed:1});
+        const {n,kp_s,kp_d}=engine.debug.plan;
+        if(i!==n || engine.timings.speak.neural_frames!==n) throw Error('Not a full neural render');
+        if(!plan) plan={n,s:kp_s.slice(),d:kp_d.slice()};
+        else if(n!==plan.n || !equal(kp_s,plan.s)||!equal(kp_d,plan.d)) throw Error('Mismatched motion');
+        ms.sort((a,b)=>a-b);const mid=Math.floor(ms.length/2);
+        log(JSON.stringify({mode,frames:n,decoder_median_ms:(ms[mid]+ms[Math.floor((ms.length-1)/2)])/2,
+          render_s:engine.timings.speak.render_s,firstError,worstSampleRMS:worstRMS,worstSampleMax:worstMax,
+          firstFramePass:mode==='fp32'||(firstError.rms<=.005 && firstError.max<=.05),
+          allSampledFramesPass:worstRMS<=.005 && worstMax<=.05}));
+        const a=document.createElement('a');a.href=URL.createObjectURL(clip);a.download=`${mode}.mp4`;a.textContent=a.download;links.push(a,' ');
+      } finally {
+        engine.sessions.set('decoder',reference);
+        if(mode==='fp16') await candidate.close(); else if(mode!=='fp32') await candidate.release();
+      }
+    }
+    document.querySelector('#clips').append(...links);log('DONE');
+  }catch(e){log('ERROR '+(e.stack||e));}finally{voice.close();for(const b of samples.values()) b.destroy();}
+};
+</script>

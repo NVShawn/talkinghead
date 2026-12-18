@@ -83,6 +83,34 @@ In isolated trials the decoder fell from ~237 to ~189 ms. Keeping most *other* d
 
 Reproduce the decoder comparison at `/browser/bench/text-fidelity.html?verify=fp16`; it checks matched motion, leaves the warp fixed and refuses to report an FP16 result if the decoder fell back. `python browser/export/mixed_decoder.py /path/to/published/decoder.onnx` regenerates the overlay (ONNX 1.24, NumPy). Ship the overlay with the demo; do not replace the reference decoder.
 
+### Can FP8 make the browser renderer smaller or faster?
+
+**Smaller decoder download: yes. Faster generation on this M4: no measurable gain.** These are research artifacts, not a new default or an FP8 compute mode. The tested Chrome/WebGPU path has FP16 shaders but no native FP8 convolution. The exporter encodes all 74 decoder kernels as one byte per weight (E4M3FN FP8 or symmetric INT8), with a separate FP32 scale per output channel. A constant lookup/scale/cast in the ONNX graph reconstructs FP16 weights for the existing mixed-precision convolutions. Activations and the warp are not quantized further in this test.
+
+[Watch FP16 vs FP8 weight storage with mouth close-ups](../docs/demo/fp8-storage-comparison.mp4). One M4/Chrome 159 run, `face06`, 48 matched driving frames, same synthesized “Bob bought two purple mugs” audio. Decoder times exclude the first two calls and fence the GPU **before and after** the timed call. SSIM is the decoded 220×120 mouth crop vs the FP32-compute reference; the error column is the largest raw RGB difference on [0,1] observed on **every eighth frame**, before compositing.
+
+| Decoder | Model-file bytes¹ | Median decoder ms | Render + mux, s² | Mouth SSIM | Peak sampled RGB error |
+|---|---:|---:|---:|---:|---:|
+| Original FP32 compute | 31,097,525 | 239.9 | 15.82 | reference | 0 |
+| Mixed FP16 | same + 167,417 | 191.8 | 13.14 | 0.9906 | 0.0275 |
+| FP8 weights → FP16 conv | 15,712,965 | 191.6 | 13.10 | 0.9900 | 0.1263 |
+| INT8 weights → FP16 conv | 15,712,965 | 196.2 | 13.33 | 0.9904 | 0.0349 |
+
+¹ Uncompressed standalone decoder file or original + overlay, not whole-app bytes or GPU working memory. Keeping the original for an offline reference/fallback would also retain its download cost. ² Includes the benchmark's sampled readbacks; excludes model load, TTS and portrait setup. Each candidate runs directly so fallback cannot disguise precision loss. FP8 passed the existing mixed mode's **first-frame** RGB thresholds on this clip but exceeded the 0.05 peak threshold on a later sampled frame. On `face04` with a different utterance (42 frames), FP8 also **failed the first-frame check** (peak RGB error 0.0791); INT8 passed (0.0201). Decoder medians were 193.8 ms FP16, 191.1 ms FP8-stored and 193.7 ms INT8-stored. Similar mouth SSIM is not pixel parity or proof of perceptual lip sync.
+
+Separate synthetic warp probes: storing packed E4M3FN directly on GPU and unpacking in the convolution loop reduced weight-buffer bytes but measured 86.4 ms vs 81–84 ms with the existing FP16-stored weights. An experimental W8A8 integer-dot kernel with per-layer dynamic activation scaling also lost here (106.5 vs 80–81 ms). Neither kernel is in the product. For bandwidth-limited distribution, INT8 storage is worth further qualification; for the 24 FPS generation goal, neither decoder packaging change addresses the arithmetic bottleneck.
+
+Reproduce with the existing ONNX export environment (tested with ONNX 1.24, NumPy 2.5, ml_dtypes 0.7). Put the pinned published `web/decoder.onnx` in `browser/web/models/decoder.onnx`, then run:
+
+```sh
+for fmt in fp8 int8; do
+  python browser/export/packed_decoder.py browser/web/models/decoder.onnx --format "$fmt" -o "browser/web/models/decoder-$fmt.onnx"
+done
+python browser/export/test_packed_decoder.py
+```
+
+Serve the repository as above and open `/browser/bench/packed-decoder.html`. The benchmark verifies the frame count and driving keypoints and offers the four matched clips for download. `?case=2` selects a second portrait and utterance. Large generated models are intentionally not committed. The exact and opt-in mixed demo paths are unchanged.
+
 ### Historical atlas prototype trials (not the current text demo)
 
 The figures below are for the **rejected approximate renderer** at commit `04fea68`. Do not use them to estimate full-neural performance.
