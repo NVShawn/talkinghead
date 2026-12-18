@@ -71,6 +71,8 @@ the encoded atlas vs. full neural output scored **0.940 SSIM** in a 220×120 mou
 all frames/channels). This measures image similarity, not phoneme accuracy; the package parity numbers below are
 for full inference, not the atlas.
 
+For the proposed blend-only client, see [server-prepared facial poses](../docs/server-pose-atlas.md): asset split, measured weight-matching cost, and what remains untested.
+
 ### Reproduce the browser checks
 
 From the repository root, run `python3 browser/scripts/sync_pkg.py --package-only`, then `python3 -m http.server 8793`.
