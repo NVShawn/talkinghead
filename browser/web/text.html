@@ -1,0 +1,62 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Local talking portrait</title><link rel="icon" href="data:,">
+<style>body{font:1rem system-ui;max-width:48rem;margin:1.5rem auto;padding:0 1rem}canvas{display:block;max-height:45vh;max-width:100%;margin:1rem 0;background:#eee}textarea{width:100%;box-sizing:border-box}button,input{margin:.5rem 0}pre{white-space:pre-wrap}</style>
+<h1>Local talking portrait</h1>
+<p>Models download on first use. After setup, the photo, text, voice and animation stay in this browser. Keep this tab visible during playback.</p>
+<label>Portrait (optional; starts with the example) <input id="photo" type="file" accept="image/*"></label>
+<canvas id="screen" aria-label="Animated portrait"></canvas>
+<label for="words">English text (up to 300 characters)</label>
+<textarea id="words" rows="3" maxlength="300">Hello! This voice and face are both generated right here in your browser.</textarea>
+<button id="speak" disabled>Speak</button>
+<div id="status" role="status">Loading browser modules…</div><pre id="metrics"></pre>
+<script>addEventListener('error',e=>{document.querySelector('#status').textContent='Error: '+(e.message||'Could not load a required asset.');},true)</script>
+<script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/ort.webgpu.min.js"></script>
+<script type="module">
+import {Engine} from './engine.js';
+import {LocalVoice,playText} from './text-playback.js';
+const el = id => document.getElementById(id);
+const status = s => el('status').textContent = s;
+const stats = (key,data) => { el('metrics').textContent += `${key} ${JSON.stringify(data)}\n`; };
+const engine = new Engine({onStatus:status}), voice = new LocalVoice();
+let ctx, selected, modelsReady = false;
+function controls(ready) { el('speak').disabled = !ready; el('photo').disabled = false; }
+async function portrait(file) {
+  el('photo').disabled = el('speak').disabled = true;
+  try {
+    const start = performance.now();
+    await engine.register(file);
+    const registered = performance.now();
+    const canvas = el('screen'); canvas.width = engine.photo.width; canvas.height = engine.photo.height;
+    const img = await createImageBitmap(file,{resizeWidth:canvas.width,resizeHeight:canvas.height});
+    canvas.getContext('bitmaprenderer').transferFromImageBitmap(img);
+    const poses = await engine.prewarmPortrait(voice.calibration);
+    stats('portrait',{register_ms:registered-start, atlas_ms:performance.now()-registered,poses});
+    status('Ready'); controls(true);
+  } catch (e) { status('Error: '+e.message); controls(false); }
+}
+el('photo').onchange = () => {
+  const file = el('photo').files[0];
+  if (file) { selected = file; if (modelsReady) portrait(file); }
+};
+el('speak').onclick = async () => {
+  const text = el('words').value.trim();
+  if (!text) { status('Enter some English text.'); return; }
+  el('speak').disabled = el('photo').disabled = true;
+  try {
+    ctx ??= new AudioContext();
+    status('Synthesizing and playing locally…');
+    stats('play',await playText(engine,voice,text,el('screen'),ctx));
+    status('Ready');
+  } catch (e) { status('Error: '+e.message); } finally { controls(true); }
+};
+try {
+  const start = performance.now();
+  await Promise.all([engine.init(),voice.init()]);
+  stats('models',{load_and_calibration_ms:performance.now()-start});
+  const sample = selected || await fetch('../../examples/faces/face06.jpg').then(r=>{
+    if (!r.ok) throw Error('Sample portrait unavailable'); return r.blob();
+  });
+  modelsReady = true;
+  await portrait(selected || sample);
+} catch (e) { voice.close(); status('Error: '+e.message); }
+</script></html>

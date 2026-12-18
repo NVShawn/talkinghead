@@ -142,6 +142,8 @@ onnxruntime-web on WebGPU, and the package's own Python code (`ops/`) through Py
 real time there (about 245 ms per frame on an M4 Pro, because a browser cannot use the Neural Engine). The source is
 in [`browser/`](browser/README.md). For faster local exports, the browser engine also has an opt-in [pose-atlas renderer](browser/README.md#choosing-speed-or-fidelity): it blends representative neural poses on the GPU instead of running both networks for every frame.
 
+To play **text** rather than an audio file, try the [client-only text playback demo](browser/README.md#local-text-playback). It prewarms the portrait and synthesizes its voice locally.
+
 Use a frontal photo with the **mouth closed**. Avatar warns when the inner lips are visibly separated. A subtle toothy smile can escape the warning and keep the rendered mouth from closing fully.
 
 Video mode (dubbing, **experimental, not ready for use yet**) takes a video instead of a photo. It keeps the video's own head motion, and only the mouth

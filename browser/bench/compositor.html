@@ -18,11 +18,12 @@ try {
   device.queue.writeBuffer(buf,0,img);
   for (const count of [0,2]) {
     const comp=await createCompositor(device,frame,W,H,{roi,map1,map2,mask},count);
-    let vf;
+    let vf, poses;
     if (count) {
       comp.store({gpuBuffer:buf},0);
       device.queue.writeBuffer(buf,0,new Float32Array(P*3).fill(1)); comp.store({gpuBuffer:buf},1);
-      vf=comp.atlasFrame({layers:new Uint32Array([0,1,0]),weights:new Float32Array([.75,.25,0])},0,{timestamp:0});
+      poses={layers:new Uint32Array([0,1,0]),weights:new Float32Array([.75,.25,0])};
+      vf=comp.atlasFrame(poses,0,{timestamp:0});
     } else vf=comp.neuralFrame({gpuBuffer:buf},{timestamp:0});
     const pixels=new Uint8Array(W*H*4); await vf.copyTo(pixels,{format:'RGBA'}); vf.close();
     for (let y=0;y<H;y++) for (let x=0;x<W;x++) for (let c=0;c<3;c++) {
@@ -39,6 +40,13 @@ try {
         expected=Math.floor((1-mask[k])*frame[j]+mask[k]*255*val);
       }
       if(Math.abs(expected-pixels[j])>2) throw Error(`count=${count} at ${x},${y},${c}: ${pixels[j]} vs ${expected}`);
+    }
+    if (poses) {
+      const screen=new OffscreenCanvas(W,H);
+      comp.presentAtlas(poses,0,screen.getContext('bitmaprenderer'));
+      const shown=new VideoFrame(screen,{timestamp:0}), actual=new Uint8Array(pixels.length);
+      await shown.copyTo(actual,{format:'RGBA'}); shown.close();
+      if (actual.some((v,i)=>Math.abs(v-pixels[i])>1)) throw Error('Live canvas differs from encoded frame input');
     }
     comp.close();
   }

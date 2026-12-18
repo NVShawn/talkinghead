@@ -89,16 +89,21 @@ export async function createCompositor(device, rgba, W, H, maps, count) {
       const cmd = device.createCommandEncoder(), pass = cmd.beginRenderPass({colorAttachments:[{
         view:ctx.getCurrentTexture().createView(),loadOp:'clear',clearValue:[0,0,0,1],storeOp:'store'}]});
       pass.setPipeline(pipeline); pass.setBindGroup(0,bindGroup); pass.draw(3); pass.end(); device.queue.submit([cmd.finish()]);
-      return new VideoFrame(canvas,init);
+      if (init) return new VideoFrame(canvas,init);
+    }
+    function atlasDraw(poses,i,init) {
+      ids.set(poses.layers.subarray(3*i,3*i+3)); mix.set(poses.weights.subarray(3*i,3*i+3));
+      device.queue.writeBuffer(uniform,0,bytes);
+      return draw(group,init);
     }
     return {close, store(img,z) {
       const view = atlas.createView({dimension:'2d',baseArrayLayer:z,arrayLayerCount:1});
       const bg = device.createBindGroup({layout:packer.getBindGroupLayout(0),entries:[{binding:0,resource:view},{binding:3,resource:{buffer:img.gpuBuffer}}]});
       const cmd = device.createCommandEncoder(), pass = cmd.beginComputePass();
       pass.setPipeline(packer); pass.setBindGroup(0,bg); pass.dispatchWorkgroups(Math.ceil(PADDED/8),Math.ceil(PADDED/8)); pass.end(); device.queue.submit([cmd.finish()]);
-    }, neuralFrame(img,init) { return draw(bind({buffer:img.gpuBuffer}),init); }, atlasFrame(poses,i,init) {
-      ids.set(poses.layers.subarray(3*i,3*i+3)); mix.set(poses.weights.subarray(3*i,3*i+3)); device.queue.writeBuffer(uniform,0,bytes);
-      return draw(group,init);
+    }, neuralFrame(img,init) { return draw(bind({buffer:img.gpuBuffer}),init); }, atlasFrame: atlasDraw, presentAtlas(poses,i,target) {
+      atlasDraw(poses,i);
+      target.transferFromImageBitmap(canvas.transferToImageBitmap());
     }};
   } catch (e) { close(); throw e; }
 }

@@ -27,6 +27,43 @@ Requirements: WebGPU, WebCodecs and WebAssembly JSPI (recent desktop Chrome or E
   every graph in the browser; `parity_desktop.py` runs the browser driver on the desktop stage by stage against `Avatar`.
 - `web/test.html` + `bench/run.mjs`: headless end-to-end run in Chrome (saves the mp4).
 
+## Local text playback
+
+`web/text.html` takes **a portrait and English text**, not a speech recording. From the repository root:
+
+```sh
+python3 browser/scripts/sync_pkg.py --package-only
+python3 -m http.server 8793 --bind 127.0.0.1
+```
+
+Open **http://127.0.0.1:8793/browser/web/text.html** in recent Chrome or Edge, wait for **Ready**, type text and click **Speak**. It starts with the example portrait; choosing another local photo rebuilds the atlas. Keep the tab visible. An initial network connection is required; once prepared, speaking and changing the portrait work without one. This is not an offline page-reload/install feature.
+
+On page load a dedicated worker loads the [Piper LJSpeech medium voice and its model card](https://huggingface.co/rhasspy/piper-voices/tree/fec14c5593f04daee96577858146fbe02efa85b3/en/en_US/ljspeech/medium) (~63.5 MB extra ONNX weights). It uses eSpeak NG via `phonemizer@1.2.1` and single-threaded ORT/WASM for synthesis, independently of the face models on WebGPU. No OS voice, microphone, uploaded text, server inference or external speech API. A fixed calibration passage is synthesized once; each portrait gets a pose atlas made from that speech **before** interactive use. Voice/portrait/model loading, calibration and atlas preparation are not counted as text latency.
+
+On submit the worker returns 22.05 kHz mono PCM. The browser plays those samples with Web Audio and uses a 16 kHz resample of the **same** signal for motion inference. The compositor presents the chosen poses directly to a canvas; no MP4 encoding or decoding. The audio clock determines frame index, so a slow display skips stale frames rather than letting the mouth drift. This prototype plans a whole utterance (1–300 characters) before playing, not a streaming TTS service. Approximate poses may soften teeth or omit expressions absent from calibration.
+
+To repeat the offline playback trials (with the server above and `puppeteer-core` installed in `browser/bench`):
+
+```sh
+node browser/bench/text-trials.mjs
+# Also register a new portrait after disabling the network:
+node browser/bench/text-trials.mjs http://127.0.0.1:8793/browser/web/text.html examples/faces/face04.jpg
+```
+
+`first_av_ms` is submit to the first animation callback where the audio output clock has crossed the scheduled start, with the first frame already submitted and GPU-complete. It is not a physical speaker/display latency measurement. `playback_fps` is distinct drawn frames per second of audio; `skipped` and `max_draw_gap_ms` expose missed frames and display pacing separately. At 25 Hz on a 60 Hz display, even correct scheduling can alternate ~33 and ~50 ms presentation gaps.
+
+### Offline playback trials: Apple M4, 10-core GPU, Chrome 159 (headless Metal)
+
+Two fresh browser profiles, default `face06.jpg` and a second run switching to `face04.jpg` **offline**. Model/runtime loading plus synthesizing calibration took 17.0–18.4 s; each 18-pose portrait atlas took another 11.2–11.5 s. Those are one-time costs for the session and portrait respectively. Timings below are observed ranges across those two portraits, not worst-case bounds. Piper can produce slightly different durations per run.
+
+| Prompt (exact text in `bench/text-trials.mjs`) | Audio length | Local TTS | Motion plan incl. resampling | Submit → first AV |
+|---|---:|---:|---:|---:|
+| “Hello, good morning!” | 1.28–1.38 s | 176–190 ms | 72–73 ms | 293–322 ms |
+| “Can you see my lips move? …” | 4.88–4.97 s | 595–649 ms | 230–247 ms | 897–931 ms |
+| “Before we leave, please pack …” | 8.43–8.73 s | 1050–1108 ms | 406–435 ms | 1511–1597 ms |
+
+The six runs drew **744 of 744 planned frames** at nominal 25 Hz, with no post-setup HTTP requests observed. The longest interval between distinct draws was 54.3 ms. This checks timing, non-silent synthesized PCM, and offline operation; it is not a perceptual lip-sync score or a universal 24 FPS minimum. Time to first AV still grows with utterance length because synthesis and planning process the whole input.
+
 ## Choosing speed or fidelity
 
 `engine.speak(audioFile)` still runs the warp and decoder for **every** pose. This is the quality path.

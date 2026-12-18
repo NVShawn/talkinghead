@@ -255,17 +255,7 @@ export class Engine {
     const t0 = performance.now();
     this.status("reading the audio");
     const {original, mono16k} = await this.decodeAudio(audioFile);
-    this.status("planning the motion");
-    let plan;
-    try {
-      const wav = this.wa.array(mono16k, "float32", [mono16k.length]);
-      const kwargs = {wav, head_motion: headMotion, seed};
-      if (emotion != null) kwargs.emotion = emotion;  // JS null would arrive as jsnull, not None
-      plan = await this.avatar.plan.callPromisingKwargs(kwargs);  // JS object
-      wav.destroy();
-    } catch (e) {
-      throw new Error(pyError(e));
-    }
+    const plan = await this.#motionPlan(mono16k, {emotion, headMotion, seed});
     this.debug = {mono16k, plan};  // for test.html diagnostics
     const t1 = performance.now();
     const {blob, stats} = await this.#render(plan, original, onFrame, renderer, reusePoses);
@@ -275,48 +265,86 @@ export class Engine {
     return blob;
   }
 
-  async #render(plan, audio, onFrame, renderer, reusePoses) {
-    const {width: W, height: H, rgb} = this.photo;
-    const cached = renderer === "atlas" && reusePoses && this.poseAtlas;
-    const {muxer, video, audioEnc, done, check} = await this.#encoders(W, H, audio);
-    const warp = await this.#session("warp"), decoder = await this.#session("decoder");
-    const kpS = plan.kp_s, kpD = plan.kp_d;
-    const withImage = async (i, consume) => {
-      const key = kp => new ort.Tensor("float32", kp.subarray(i*63, (i+1)*63), [1,21,3]);
-      const {feat} = await warp.run({f_s:this.fS, kp_s:key(kpS), kp_d:key(kpD)});
-      try {
-        const {img} = await decoder.run({feat});
-        try { return consume(img); } finally { img.dispose(); }
-      } finally { feat.dispose(); }
-    };
-    let poses, compositor, worst = 0, missed = 0, setupMs = 0;
+  async #motionPlan(mono16k, {emotion = null, headMotion = 1, seed = 1} = {}) {
+    if (!this.avatar) throw Error('Register a portrait first.');
+    this.status('planning the motion');
+    const wav = this.wa.array(mono16k, 'float32', [mono16k.length]);
     try {
-      const start = performance.now();
-      if (renderer === "atlas") {
-        poses = planPoses(kpD, {limit: Math.min(32, Math.max(4, Math.floor(plan.n/20))), bank: cached?.bank});
-      }
-      const device = ort.env.webgpu.device;
-      if (cached) compositor = cached.compositor;
-      else {
-        const frame = new Uint8ClampedArray(W * H * 4);
-        for (let i = 0, j = 0; i < W * H; i++, j += 3) {
-          frame[4*i] = rgb[j]; frame[4*i+1] = rgb[j+1]; frame[4*i+2] = rgb[j+2]; frame[4*i+3] = 255;
-        }
-        compositor = await createCompositor(device, frame, W, H, this.maps, poses?.anchors.length);
-      }
-      if (poses && !cached) {
+      const kwargs = {wav, head_motion:headMotion, seed};
+      if (emotion != null) kwargs.emotion = emotion;
+      return await this.avatar.plan.callPromisingKwargs(kwargs);
+    } catch (e) { throw Error(pyError(e)); } finally { wav.destroy(); }
+  }
+
+  async #withImage(plan, i, consume) {
+    const key = kp => new ort.Tensor('float32', kp.subarray(i*63,(i+1)*63),[1,21,3]);
+    const {feat} = await this.sessions.get('warp').run({f_s:this.fS, kp_s:key(plan.kp_s), kp_d:key(plan.kp_d)});
+    try {
+      const {img} = await this.sessions.get('decoder').run({feat});
+      try { return consume(img); } finally { img.dispose(); }
+    } finally { feat.dispose(); }
+  }
+
+  #poses(plan, bank) {
+    return planPoses(plan.kp_d, {limit: Math.min(32, Math.max(4, Math.floor(plan.n/20))), bank});
+  }
+
+  async #buildCompositor(plan, poses) {
+    const {width:W,height:H,rgb} = this.photo;
+    const frame = new Uint8ClampedArray(W*H*4);
+    for (let i=0,j=0; i<W*H; i++,j+=3) {
+      frame[4*i]=rgb[j]; frame[4*i+1]=rgb[j+1]; frame[4*i+2]=rgb[j+2]; frame[4*i+3]=255;
+    }
+    const device = ort.env.webgpu.device;
+    const compositor = await createCompositor(device, frame, W,H,this.maps,poses?.anchors.length);
+    try {
+      if (poses) {
         for (const [z,i] of poses.anchors.entries()) {
           this.status(`preparing face pose ${z+1} / ${poses.anchors.length}`);
-          await withImage(i, img => compositor.store(img,z));
+          await this.#withImage(plan,i,img => compositor.store(img,z));
         }
         await device.queue.onSubmittedWorkDone();
       }
+      return compositor;
+    } catch (e) { compositor.close(); throw e; }
+  }
+
+  // Build once from calibration speech, without rendering or encoding a calibration movie.
+  async prewarmPortrait(mono16k) {
+    const plan = await this.#motionPlan(mono16k), poses = this.#poses(plan);
+    const compositor = await this.#buildCompositor(plan, poses);
+    this.clearPoseAtlas();
+    this.poseAtlas = {compositor, bank:poses.bank};
+    return poses.anchors.length;
+  }
+
+  // A playback track holds only indices/weights; invalid after changing the portrait or atlas.
+  async planPlayback(mono16k, target) {
+    const atlas = this.poseAtlas;
+    if (!atlas) throw Error('Prewarm a portrait before playback.');
+    const plan = await this.#motionPlan(mono16k), poses = this.#poses(plan,atlas.bank);
+    return {frames:plan.n, fps:FPS, draw: i => {
+      if (this.poseAtlas !== atlas) throw Error('Playback atlas changed.');
+      atlas.compositor.presentAtlas(poses,i,target);
+    }};
+  }
+
+  async #render(plan, audio, onFrame, renderer, reusePoses) {
+    const {width: W, height: H} = this.photo;
+    const cached = renderer === "atlas" && reusePoses && this.poseAtlas;
+    const {muxer, video, audioEnc, done, check} = await this.#encoders(W, H, audio);
+    let poses, compositor, worst = 0, missed = 0, setupMs = 0;
+    try {
+      const start = performance.now();
+      if (renderer === "atlas") poses = this.#poses(plan, cached?.bank);
+      const device = ort.env.webgpu.device;
+      compositor = cached ? cached.compositor : await this.#buildCompositor(plan,poses);
       setupMs = performance.now() - start;
       for (let i = 0; i < plan.n; i++) {
         const start = performance.now();
         this.status(`rendering frame ${i + 1} / ${plan.n}`);
         const init = {timestamp: Math.round(i * 1e6 / FPS), duration: Math.round(1e6 / FPS)};
-        const vf = poses ? compositor.atlasFrame(poses,i,init) : await withImage(i, img => compositor.neuralFrame(img,init));
+        const vf = poses ? compositor.atlasFrame(poses,i,init) : await this.#withImage(plan,i, img => compositor.neuralFrame(img,init));
         try { video.encode(vf, {keyFrame: i % (2 * FPS) === 0}); } finally { vf.close(); }
         // Include GPU completion in the frame deadline, not just JS command submission. This
         // also yields to browser events without a fixed per-frame progress timer.
