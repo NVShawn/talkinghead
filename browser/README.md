@@ -36,27 +36,30 @@ python3 browser/scripts/sync_pkg.py --package-only
 python3 -m http.server 8793 --bind 127.0.0.1
 ```
 
-Open **http://127.0.0.1:8793/browser/web/text.html** in recent Chrome or Edge, wait for **Ready**, type text and click **Speak**. It starts with the example portrait; choosing another local photo rebuilds the atlas. Keep the tab visible. An initial network connection is required; once prepared, speaking and changing the portrait work without one. This is not an offline page-reload/install feature.
+Open **http://127.0.0.1:8793/browser/web/text.html** in recent Chrome or Edge, wait for **Ready**, enter English text (1–300 characters) and click **Render and play**. Choose a local portrait or use the example. Setup needs a network connection; synthesis, rendering and playback then work offline in the loaded tab.
 
-On page load a dedicated worker loads the [Piper LJSpeech medium voice and its model card](https://huggingface.co/rhasspy/piper-voices/tree/fec14c5593f04daee96577858146fbe02efa85b3/en/en_US/ljspeech/medium) (~63.5 MB extra ONNX weights). It uses eSpeak NG via `phonemizer@1.2.1` and single-threaded ORT/WASM for synthesis, independently of the face models on WebGPU. No OS voice, microphone, uploaded text, server inference or external speech API. A fixed calibration passage is synthesized once; each portrait gets a pose atlas made from that speech **before** interactive use. Voice/portrait/model loading, calibration and atlas preparation are not counted as text latency.
+The local Piper worker uses the [LJSpeech medium voice](https://huggingface.co/rhasspy/piper-voices/tree/fec14c5593f04daee96577858146fbe02efa85b3/en/en_US/ljspeech/medium) (~63.5 MB extra weights), eSpeak NG and ORT/WASM. Its 22.05 kHz mono PCM is wrapped losslessly and passed to `engine.speak(audio, {renderer:"neural"})`. **Every planned frame runs the original warp and decoder at full resolution.** The demo does not synthesize a calibration passage, build an atlas, interpolate frames or fall back to blending. The browser buffers the finished MP4 and plays it with synchronized audio and native replay controls. If autoplay is blocked, press Play on the video.
 
-On submit the worker returns 22.05 kHz mono PCM. The browser plays those samples with Web Audio and uses a 16 kHz resample of the **same** signal for motion inference. The compositor presents the chosen poses directly to a canvas; no MP4 encoding or decoding. The audio clock determines frame index, so a slow display skips stale frames rather than letting the mouth drift. This prototype plans a whole utterance (1–300 characters) before playing, not a streaming TTS service. Approximate poses may soften teeth or omit expressions absent from calibration.
+**25 FPS is the encoded playback rate, not generation throughput.** Rendering may take much longer than the utterance. The page reports TTS time, neural frame count, render time and submit-to-clip-ready time separately. It does not claim real-time generation on the reference M4.
 
-To repeat the offline playback trials (with the server above and `puppeteer-core` installed in `browser/bench`):
+With the server above and `puppeteer-core` installed in `browser/bench`, run `node browser/bench/text-trials.mjs` to exercise the text UI offline. The test checks that the finished videos decode and that the neural frame count matches each motion plan. For a matched-input comparison with audio-file rendering, open `/browser/bench/text-fidelity.html?verify=text`, render the pair, and download both clips. This uses one synthesized waveform, the same portrait and seed, and checks all source and driving keypoints before offering the downloads. Compare decoded video frames (not MP4 container metadata):
 
 ```sh
-node browser/bench/text-trials.mjs
-# Also register a new portrait after disabling the network:
-node browser/bench/text-trials.mjs http://127.0.0.1:8793/browser/web/text.html examples/faces/face04.jpg
+for f in neural text; do
+  ffmpeg -loglevel error -i "$f.mp4" -map 0:v:0 -f framemd5 "$f.frames"
+done
+diff neural.frames text.frames
 ```
 
-`first_av_ms` is submit to the first animation callback where the audio output clock has crossed the scheduled start, with the first frame already submitted and GPU-complete. It is not a physical speaker/display latency measurement. `playback_fps` is distinct drawn frames per second of audio; `skipped` and `max_draw_gap_ms` expose missed frames and display pacing separately. At 25 Hz on a 60 Hz display, even correct scheduling can alternate ~33 and ~50 ms presentation gaps.
+On the 10-core GPU M4 in Chrome 159, the matched “Good morning.” trial had **19/19 identical decoded frame checksums**. Two offline UI trials rendered 19 and 36 neural frames at **564–570 ms/frame** including muxing (about 1.8 generated FPS). These are fidelity results, **not** a pass on the 24 FPS generation target.
 
-### Offline playback trials: Apple M4, 10-core GPU, Chrome 159 (headless Metal)
+### Historical atlas prototype trials (not the current text demo)
+
+The figures below are for the **rejected approximate renderer** at commit `04fea68`. Do not use them to estimate full-neural performance.
 
 Two fresh browser profiles, default `face06.jpg` and a second run switching to `face04.jpg` **offline**. Model/runtime loading plus synthesizing calibration took 17.0–18.4 s; each 18-pose portrait atlas took another 11.2–11.5 s. Those are one-time costs for the session and portrait respectively. Timings below are observed ranges across those two portraits, not worst-case bounds. Piper can produce slightly different durations per run.
 
-| Prompt (exact text in `bench/text-trials.mjs`) | Audio length | Local TTS | Motion plan incl. resampling | Submit → first AV |
+| Prompt (`bench/text-trials.mjs` at `04fea68`) | Audio length | Local TTS | Motion plan incl. resampling | Submit → first AV |
 |---|---:|---:|---:|---:|
 | “Hello, good morning!” | 1.28–1.38 s | 176–190 ms | 72–73 ms | 293–322 ms |
 | “Can you see my lips move? …” | 4.88–4.97 s | 595–649 ms | 230–247 ms | 897–931 ms |
@@ -94,7 +97,7 @@ including GPU completion and encoder backpressure (not a per-frame hardware-enco
 ### See the fidelity tradeoff on typed speech
 
 [Watch the synchronized A/B with mouth close-ups](../docs/demo/pose-atlas-comparison.mp4) · [Inspect the frame with the largest mouth discrepancy, at 0.44 s](../docs/demo/pose-atlas-comparison.jpg).
-Left is the original per-frame **warp + decoder** method on the current compositor. Right is the text demo's **reused calibration atlas**: 18 poses from a different passage, with the three nearest blended per output frame. The prompt was “Bob bought two purple mugs. Watch my mouth when I say five, nine, and wow.” Both clips use one Piper recording, the same portrait, identical source and driving keypoints, and the same 147 timestamps at 25 Hz. The atlas was not fitted to this prompt.
+Left is the original per-frame **warp + decoder** method on the current compositor. Right is the previous text prototype’s **reused calibration atlas**: 18 poses from a different passage, with the three nearest blended per output frame. The prompt was “Bob bought two purple mugs. Watch my mouth when I say five, nine, and wow.” Both clips use one Piper recording, the same portrait, identical source and driving keypoints, and the same 147 timestamps at 25 Hz. The atlas was not fitted to this prompt.
 
 On this M4 run the 5.88 s clip took **83.47 s** to render and mux with full inference versus **0.43 s** with the already-prepared atlas (excludes setup, synthesis and motion planning). On the original-resolution decoded exports, FFmpeg SSIM was **0.981** over the full frame but only **0.866** in the mouth crop (`crop=220:120:315:565`). The background inflates the first number. In the selected still, the reference opens the mouth while the blend keeps the teeth much closer together; eye detail also softens. This compares images, not phoneme correctness or fidelity to real footage.
 

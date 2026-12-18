@@ -4,17 +4,23 @@
 <script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/ort.webgpu.min.js"></script>
 <script type="module">
 import {Engine} from '../web/engine.js';
-import {LocalVoice} from '../web/text-playback.js';
-const log = s => { document.querySelector('#out').textContent += s+'\n'; };
-// Lossless float WAV: synthesize once, not once per render (Piper is stochastic).
-function wave(pcm,rate) {
-  const bytes = new ArrayBuffer(44+pcm.byteLength), v = new DataView(bytes);
-  const tag = (i,s) => new Uint8Array(bytes,i,4).set(new TextEncoder().encode(s));
-  tag(0,'RIFF'); v.setUint32(4,bytes.byteLength-8,true); tag(8,'WAVE'); tag(12,'fmt ');
-  v.setUint32(16,16,true); v.setUint16(20,3,true); v.setUint16(22,1,true); v.setUint32(24,rate,true);
-  v.setUint32(28,rate*4,true); v.setUint16(32,4,true); v.setUint16(34,32,true); tag(36,'data'); v.setUint32(40,pcm.byteLength,true);
-  new Float32Array(bytes,44).set(pcm); return new Blob([bytes],{type:'audio/wav'});
+import {LocalVoice,renderText,wave} from '../web/text-playback.js';
+const CALIBRATION = 'Peter packed five bright blue boxes. We choose fresh green apples, juicy peaches, and warm bread. Can you see the moon? Oh, what a lovely view! She smiled, waved goodbye, and quietly shut the door.';
+function monoBuffer(pcm,rate) {
+  const buf = new AudioBuffer({length:pcm.length,numberOfChannels:1,sampleRate:rate});
+  buf.copyToChannel(pcm,0);
+  return buf;
 }
+async function motionSamples(pcm,rate) {
+  if (rate === 16000) return pcm;
+  const off = new OfflineAudioContext(1, Math.ceil(pcm.length*16000/rate),16000);
+  const src = off.createBufferSource(); src.buffer = monoBuffer(pcm,rate); src.connect(off.destination); src.start();
+  return (await off.startRendering()).getChannelData(0);
+}
+
+const verifyText = new URLSearchParams(location.search).get('verify') === 'text';
+if (verifyText) document.querySelector('p').textContent = 'Verify typed speech against the original full-neural audio-file renderer, using identical synthesized samples. Both sides render every frame.';
+const log = s => { document.querySelector('#out').textContent += s+'\n'; };
 document.querySelector('#run').onclick = async function () {
   this.disabled = true;
   const engine = new Engine(), voice = new LocalVoice();
@@ -22,17 +28,19 @@ document.querySelector('#run').onclick = async function () {
     await Promise.all([engine.init(),voice.init()]);
     const r = await fetch('../../examples/faces/face06.jpg'); if (!r.ok) throw Error('Missing example portrait');
     await engine.register(await r.blob());
-    log(`Calibration poses: ${await engine.prewarmPortrait(voice.calibration)}`);
-    const text = 'Bob bought two purple mugs. Watch my mouth when I say five, nine, and wow.';
+    if (!verifyText) log(`Calibration poses: ${await engine.prewarmPortrait(await motionSamples(await voice.synthesize(CALIBRATION),voice.sampleRate))}`);
+    const text = verifyText ? 'Good morning.' : 'Bob bought two purple mugs. Watch my mouth when I say five, nine, and wow.';
     log(text);
-    const audio = wave(await voice.synthesize(text), voice.sampleRate), links = [], plans = [];
-    for (const renderer of ['neural','atlas']) {
+    const pcm = await voice.synthesize(text), audio = wave(pcm,voice.sampleRate), links = [], plans = [];
+    for (const renderer of ['neural',verifyText ? 'text' : 'atlas']) {
       log(`Rendering ${renderer}…`);
-      const clip = await engine.speak(audio,{renderer,reusePoses:true,seed:1});
+      const clip = renderer === 'text'
+        ? (await renderText(engine,{synthesize:async () => pcm,sampleRate:voice.sampleRate},text)).clip
+        : await engine.speak(audio,{renderer,reusePoses:true,seed:1});
       const {n,kp_s,kp_d} = engine.debug.plan;
       plans.push({n,kp_s:kp_s.slice(),kp_d:kp_d.slice()});
       const stats = engine.timings.speak;
-      if (stats.neural_frames !== (renderer==='neural' ? n : 0)) throw Error('Unexpected renderer or atlas rebuild');
+      if (stats.neural_frames !== (renderer==='atlas' ? 0 : n)) throw Error('Unexpected renderer or atlas rebuild');
       log(JSON.stringify(stats));
       const link = document.createElement('a'); link.href = URL.createObjectURL(clip); link.download = renderer+'.mp4'; link.textContent = renderer+'.mp4'; links.push(link);
     }
