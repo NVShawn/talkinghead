@@ -13,6 +13,7 @@ import {ArrayBufferTarget, Muxer} from "https://cdn.jsdelivr.net/npm/mp4-muxer@5
 
 import {planPoses} from "./pose-atlas.js";
 import {createCompositor} from "./gpu-compositor.js";
+import {loadTiledWarp, guardedWarp} from "./tiled-warp.js";
 
 const FPS = 25, SR = 16000;
 // Models: the public Hugging Face repo, pinned to the published commit so a later upload can never change this page.
@@ -33,9 +34,10 @@ export function checkBrowser() {
 
 export class Engine {
   // base: where engine.js's py/ files live; models: where web/*.onnx and common/* live (default: the HF repo)
-  constructor({base = new URL(".", import.meta.url).href, models = HF_MODELS, onStatus = () => {}, onDownload = () => {}} = {}) {
+  constructor({base = new URL(".", import.meta.url).href, models = HF_MODELS, optimizeWarp, onStatus = () => {}, onDownload = () => {}} = {}) {
     this.base = base;
     this.models = models;
+    this.optimizeWarp = optimizeWarp;
     this.status = onStatus;
     this.download = onDownload;  // (bytesDone, bytesTotal) while the model files download
     this.sessions = new Map();
@@ -91,7 +93,10 @@ export class Engine {
   async init() {
     const missing = checkBrowser();
     if (missing.length) throw new Error(`this browser lacks ${missing.join(", ")}; use a recent Chrome or Edge`);
-    if (!(await navigator.gpu.requestAdapter())) throw new Error("WebGPU is present but no GPU adapter is available");
+    const adapter = await navigator.gpu.requestAdapter();
+    if (!adapter) throw new Error("WebGPU is present but no GPU adapter is available");
+    // Qualify other GPU families before changing their default memory/performance tradeoff.
+    this.optimizeWarp ??= adapter.info?.vendor === 'apple' && adapter.info?.architecture?.startsWith('metal');
     this.status("loading Python runtime");
     const t0 = performance.now();
     const [py, landmarker] = await Promise.all([this.#initPython(), this.#initLandmarker()]);
@@ -106,6 +111,13 @@ export class Engine {
     for (let i = 0; i < names.length; i++) {
       this.status(`preparing model ${i + 1} / ${names.length}`);
       await this.#session(names[i], bytes[i]);
+    }
+    if (this.optimizeWarp) {
+      this.status('preparing full-precision warp kernels');
+      try {
+        const fast = await loadTiledWarp(ort,new Uint8Array(bytes[names.indexOf('warp')]),this.base);
+        this.tiledWarp = guardedWarp(ort.env.webgpu.device,this.sessions.get('warp'),fast);
+      } catch (e) { console.warn('Using original ONNX warp; optimized kernels unavailable.',e); }
     }
     this.timings.init_s = (performance.now() - t0) / 1000;
   }
@@ -278,7 +290,8 @@ export class Engine {
 
   async #withImage(plan, i, consume) {
     const key = kp => new ort.Tensor('float32', kp.subarray(i*63,(i+1)*63),[1,21,3]);
-    const {feat} = await this.sessions.get('warp').run({f_s:this.fS, kp_s:key(plan.kp_s), kp_d:key(plan.kp_d)});
+    const warp = (this.optimizeWarp && this.tiledWarp) || this.sessions.get('warp');
+    const {feat} = await warp.run({f_s:this.fS, kp_s:key(plan.kp_s), kp_d:key(plan.kp_d)});
     try {
       const {img} = await this.sessions.get('decoder').run({feat});
       try { return consume(img); } finally { img.dispose(); }
@@ -367,7 +380,7 @@ export class Engine {
       if (video.state !== "closed") video.close();
       if (audioEnc.state !== "closed") audioEnc.close();
     }
-    return {blob:new Blob([done()], {type:"video/mp4"}), stats:{renderer, neural_frames:cached ? 0 : (poses?.anchors.length ?? plan.n),
+    return {blob:new Blob([done()], {type:"video/mp4"}), stats:{renderer, warp_backend:(this.optimizeWarp && this.tiledWarp?.backend) || 'ort', neural_frames:cached ? 0 : (poses?.anchors.length ?? plan.n),
       render_setup_ms:setupMs, max_frame_loop_ms:worst, frames_over_24fps_budget:missed}};
   }
 

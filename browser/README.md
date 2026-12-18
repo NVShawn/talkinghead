@@ -4,7 +4,7 @@ The whole pipeline in a browser tab: [ampixa.com/talkinghead/demo](https://ampix
 
 | part | what runs it |
 |---|---|
-| every network (motion extractor, appearance, HuBERT student, LMDM student, stitching, warp, decoder) | onnxruntime-web 1.31, WebGPU |
+| neural inference | onnxruntime-web 1.31 on WebGPU, with a checked FP32 WGSL implementation of the warp hourglass on Apple Metal |
 | face crop, eye state, motion conditioning and smoothing, stitching, gestures, paste-back maps | the package's own `ampixa_talkinghead/ops/` etc., unchanged, in Pyodide 0.29 (numpy + OpenCV) |
 | face landmarks | MediaPipe tasks-vision 1.2.3 (same `face_landmarker.task` as the package) |
 | audio decode / resample | Web Audio |
@@ -51,7 +51,25 @@ done
 diff neural.frames text.frames
 ```
 
-On the 10-core GPU M4 in Chrome 159, the matched “Good morning.” trial had **19/19 identical decoded frame checksums**. Two offline UI trials rendered 19 and 36 neural frames at **564–570 ms/frame** including muxing (about 1.8 generated FPS). These are fidelity results, **not** a pass on the 24 FPS generation target.
+Before the tiled-warp optimization, on the 10-core GPU M4 in Chrome 159, the matched “Good morning.” trial had **19/19 identical decoded frame checksums**. Two offline UI trials rendered 19 and 36 neural frames at **564–570 ms/frame** including muxing (about 1.8 generated FPS). These are fidelity results, **not** a pass on the 24 FPS generation target.
+
+### Faster full-neural warp (no pose approximation)
+
+The original warp's nine 3×3×3 convolutions in the hourglass are expensive in ORT's generic Conv3D shader. `web/warp-kernels.js` packs the unchanged weights once and computes a 4×4 tile of independent outputs per invocation, reusing input and weight loads. It retains FP32 accumulation in the original tap/channel order, including the two-channel tail. Pooling, skip connections and nearest upsampling stay at the original shapes. ORT still runs the rest of the warp and the entire decoder on every frame.
+
+Default on Apple Metal adapters; elsewhere the original ORT warp remains the default. `new Engine({optimizeWarp:false})` forces the reference, `true` explicitly tries the candidate. On each new portrait, the first optimized warp output is checked **bit for bit** against ORT before use. A mismatch, missing assets, unsupported model revision or kernel failure falls back to the original neural path, **not** an atlas. The first-frame check adds latency. The optimized path uses about 103 MiB of additional persistent WebGPU buffers on the pinned model, plus ORT session overhead. `timings.speak.warp_backend` identifies which path actually ran.
+
+Measured on a 10-core GPU Apple M4, Chrome 159, headless Metal:
+
+| Same-input comparison | Original ONNX | Tiled FP32 |
+|---|---:|---:|
+| Warp only, median of 12 warmed runs in alternating order | 356.4 ms | 101.6 ms |
+| Full neural render + mux, 40 frames, excluding setup and qualification | 27.01 s | 17.62 s |
+| Typed-speech render + mux, 19 frames, including first-portrait qualification on the optimized pass | 12.81 s | 8.58 s |
+
+All 14 tested warp feature tensors (two warmups plus 12 measured poses) matched in every FP32 bit. All 40 + 19 decoded frames and timestamps matched the corresponding reference runs. The 19-frame optimized trial still took **451 ms/frame**, far from the 41.67 ms real-time generation budget. A separate 3D-to-2D convolution experiment was faster than the reference but changed decoded pixels and was not enabled.
+
+To reproduce, serve the repository as above. `/browser/bench/warp.html` benchmarks the warp alone; `/browser/bench/text-fidelity.html?verify=warp` compares two complete renders and fails if the candidate fell back. Compare downloaded `neural.mp4` and `text.mp4` with the frame checksum command above. `browser/export/split_warp.py path/to/warp.onnx` (Python ONNX 1.24) regenerates `web/warp/`: two small ONNX graph partitions and a manifest of weight offsets, pinned to the original download's SHA-256. Ship those files with the JS; no second set of trained weights is needed.
 
 ### Historical atlas prototype trials (not the current text demo)
 
