@@ -11,14 +11,17 @@ import {FaceLandmarker, FilesetResolver} from "https://cdn.jsdelivr.net/npm/@med
 import {loadPyodide} from "https://cdn.jsdelivr.net/pyodide/v0.29.0/full/pyodide.mjs";
 import {ArrayBufferTarget, Muxer} from "https://cdn.jsdelivr.net/npm/mp4-muxer@5.2.2/+esm";
 
+import {planPoses} from "./pose-atlas.js";
+import {createCompositor} from "./gpu-compositor.js";
+
 const FPS = 25, SR = 16000;
 // Models: the public Hugging Face repo, pinned to the published commit so a later upload can never change this page.
 export const HF_MODELS = "https://huggingface.co/ampixa/talkinghead/resolve/4e02c982dae1924c907ea22ecd2d7fe7f1b79e3a/";
 const CACHE = "ampixa-talkinghead-4e02c98";  // Cache Storage: HF's CDN links are signed and change, so cache by our URL
 // warp needs NCHW (ORT WebGPU has no NHWC 3D pooling); appearance is ~3x faster in NCHW; the rest are faster in NHWC
 const NCHW = new Set(["warp", "appearance"]);
-// outputs that stay on the GPU and feed another network directly
-const GPU_OUT = {appearance: ["f_s"], warp: ["feat"]};
+// Keep network intermediates and the compositor's planar RGB input on ORT's device.
+const GPU_OUT = {appearance: ["f_s"], warp: ["feat"], decoder: ["img"]};
 
 export function checkBrowser() {
   const missing = [];
@@ -221,11 +224,17 @@ export class Engine {
   }
 
   // ---- the pipeline ----
+  clearPoseAtlas() {
+    this.poseAtlas?.compositor.close();
+    this.poseAtlas = null;
+  }
+
   async register(photoFile) {
     const t0 = performance.now();
     this.status("finding the face");
     const {rgb, width, height} = await this.decodePhoto(photoFile);
     const img = this.wa.array(rgb, "uint8", [height, width, 3]);
+    this.clearPoseAtlas();
     if (this.avatar) this.avatar.destroy();
     try {
       this.avatar = await this.wa.WebAvatar.callPromising(img, this.kw);
@@ -240,7 +249,8 @@ export class Engine {
     this.timings.register_s = (performance.now() - t0) / 1000;
   }
 
-  async speak(audioFile, {emotion = null, headMotion = 1.0, seed = 1, onFrame = () => {}} = {}) {
+  async speak(audioFile, {emotion = null, headMotion = 1.0, seed = 1, onFrame = () => {}, renderer = "neural", reusePoses = false} = {}) {
+    if (!["neural", "atlas"].includes(renderer)) throw new Error(`unknown renderer: ${renderer}`);
     if (!this.avatar) throw new Error("register a photo first");
     const t0 = performance.now();
     this.status("reading the audio");
@@ -258,48 +268,79 @@ export class Engine {
     }
     this.debug = {mono16k, plan};  // for test.html diagnostics
     const t1 = performance.now();
-    const blob = await this.#render(plan, original, onFrame);
+    const {blob, stats} = await this.#render(plan, original, onFrame, renderer, reusePoses);
     const t2 = performance.now();
     this.timings.speak = {frames: plan.n, audio_motion_s: (t1 - t0) / 1000, render_s: (t2 - t1) / 1000,
-                          ms_per_frame: (t2 - t1) / plan.n, clip_s: plan.n / FPS};
+                          ms_per_frame: (t2 - t1) / plan.n, clip_s: plan.n / FPS, ...stats};
     return blob;
   }
 
-  async #render(plan, audio, onFrame) {
+  async #render(plan, audio, onFrame, renderer, reusePoses) {
     const {width: W, height: H, rgb} = this.photo;
-    const frame = new Uint8ClampedArray(W * H * 4);
-    for (let i = 0, j = 0; i < W * H; i++, j += 3) {
-      frame[4 * i] = rgb[j]; frame[4 * i + 1] = rgb[j + 1]; frame[4 * i + 2] = rgb[j + 2]; frame[4 * i + 3] = 255;
-    }
+    const cached = renderer === "atlas" && reusePoses && this.poseAtlas;
     const {muxer, video, audioEnc, done, check} = await this.#encoders(W, H, audio);
     const warp = await this.#session("warp"), decoder = await this.#session("decoder");
     const kpS = plan.kp_s, kpD = plan.kp_d;
+    const withImage = async (i, consume) => {
+      const key = kp => new ort.Tensor("float32", kp.subarray(i*63, (i+1)*63), [1,21,3]);
+      const {feat} = await warp.run({f_s:this.fS, kp_s:key(kpS), kp_d:key(kpD)});
+      try {
+        const {img} = await decoder.run({feat});
+        try { return consume(img); } finally { img.dispose(); }
+      } finally { feat.dispose(); }
+    };
+    let poses, compositor, worst = 0, missed = 0, setupMs = 0;
     try {
+      const start = performance.now();
+      if (renderer === "atlas") {
+        poses = planPoses(kpD, {limit: Math.min(32, Math.max(4, Math.floor(plan.n/20))), bank: cached?.bank});
+      }
+      const device = ort.env.webgpu.device;
+      if (cached) compositor = cached.compositor;
+      else {
+        const frame = new Uint8ClampedArray(W * H * 4);
+        for (let i = 0, j = 0; i < W * H; i++, j += 3) {
+          frame[4*i] = rgb[j]; frame[4*i+1] = rgb[j+1]; frame[4*i+2] = rgb[j+2]; frame[4*i+3] = 255;
+        }
+        compositor = await createCompositor(device, frame, W, H, this.maps, poses?.anchors.length);
+      }
+      if (poses && !cached) {
+        for (const [z,i] of poses.anchors.entries()) {
+          this.status(`preparing face pose ${z+1} / ${poses.anchors.length}`);
+          await withImage(i, img => compositor.store(img,z));
+        }
+        await device.queue.onSubmittedWorkDone();
+      }
+      setupMs = performance.now() - start;
       for (let i = 0; i < plan.n; i++) {
+        const start = performance.now();
         this.status(`rendering frame ${i + 1} / ${plan.n}`);
-        const w = await warp.run({f_s: this.fS, kp_s: new ort.Tensor("float32", kpS.slice(i * 63, i * 63 + 63), [1, 21, 3]),
-                                  kp_d: new ort.Tensor("float32", kpD.slice(i * 63, i * 63 + 63), [1, 21, 3])});
-        const d = await decoder.run({feat: w.feat});
-        w.feat.dispose();
-        pasteBack(frame, rgb, W, d.img.data, this.maps);
-        const vf = new VideoFrame(frame, {format: "RGBA", codedWidth: W, codedHeight: H, timestamp: Math.round(i * 1e6 / FPS), duration: Math.round(1e6 / FPS)});
-        video.encode(vf, {keyFrame: i % (2 * FPS) === 0});
-        vf.close();
+        const init = {timestamp: Math.round(i * 1e6 / FPS), duration: Math.round(1e6 / FPS)};
+        const vf = poses ? compositor.atlasFrame(poses,i,init) : await withImage(i, img => compositor.neuralFrame(img,init));
+        try { video.encode(vf, {keyFrame: i % (2 * FPS) === 0}); } finally { vf.close(); }
+        // Include GPU completion in the frame deadline, not just JS command submission. This
+        // also yields to browser events without a fixed per-frame progress timer.
+        await device.queue.onSubmittedWorkDone();
         while (video.encodeQueueSize > 8) await new Promise((r) => setTimeout(r, 1));
         check();
         onFrame(i, plan.n);
-        await new Promise((r) => setTimeout(r, 0));  // let the page repaint progress
+        const elapsed = performance.now() - start;
+        worst = Math.max(worst, elapsed);
+        if (elapsed > 1000 / 24) missed++;
       }
       await video.flush();
       await encodeAudio(audioEnc, audio);
       await audioEnc.flush();
       check();
       muxer.finalize();
+      if (poses && reusePoses && !cached) this.poseAtlas = {compositor, bank: poses.bank};
     } finally {
+      if (compositor !== this.poseAtlas?.compositor) compositor?.close();
       if (video.state !== "closed") video.close();
       if (audioEnc.state !== "closed") audioEnc.close();
     }
-    return new Blob([done()], {type: "video/mp4"});
+    return {blob:new Blob([done()], {type:"video/mp4"}), stats:{renderer, neural_frames:cached ? 0 : (poses?.anchors.length ?? plan.n),
+      render_setup_ms:setupMs, max_frame_loop_ms:worst, frames_over_24fps_budget:missed}};
   }
 
   async #encoders(W, H, audio) {
@@ -326,27 +367,6 @@ export class Engine {
     const audioEnc = new AudioEncoder({output: (c, m) => muxer.addAudioChunk(c, m), error: fail("audio")});
     audioEnc.configure(acfg);
     return {muxer, video, audioEnc, done: () => target.buffer, check: () => { if (state.error) throw state.error; }};
-  }
-}
-
-// _compositor.PutBack.__call__ for a float render: cv2.remap(INTER_LINEAR, BORDER_CONSTANT) with OpenCV's
-// fixed-point maps (integer source pixel in map1, 5-bit fractions in map2), then mask * warped + (1 - mask) * base,
-// clipped and truncated to uint8. `img` is the decoder output [1, 3, 512, 512] in [0, 1] (x255 as the compositor).
-function pasteBack(frame, base, W, img, {roi: [x0, x1, y0, y1], mask, map1, map2}) {
-  const S = 512, P = S * S;
-  const px = (c, x, y) => (x < 0 || y < 0 || x >= S || y >= S) ? 0 : Math.min(Math.max(img[c * P + y * S + x], 0), 1) * 255;
-  for (let y = y0, k = 0; y < y1; y++) {
-    for (let x = x0; x < x1; x++, k++) {
-      const m = mask[k];
-      if (m === 0) continue;  // frame already holds the photo there
-      const sx = map1[2 * k], sy = map1[2 * k + 1], f = map2[k];
-      const ax = (f & 31) / 32, ay = (f >> 5) / 32;
-      const o = 4 * (y * W + x);
-      for (let c = 0; c < 3; c++) {
-        const v = (1 - ay) * ((1 - ax) * px(c, sx, sy) + ax * px(c, sx + 1, sy)) + ay * ((1 - ax) * px(c, sx, sy + 1) + ax * px(c, sx + 1, sy + 1));
-        frame[o + c] = Math.trunc(Math.min(Math.max(m * v + (1 - m) * base[3 * (y * W + x) + c], 0), 255));
-      }
-    }
   }
 }
 

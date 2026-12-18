@@ -8,7 +8,7 @@
 </script>
 <script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/ort.webgpu.min.js"></script>
 <script type="module">
-// Headless end-to-end check: ?face=examples/face06.jpg&audio=examples/english_female_1.wav&seed=1
+// Optional: ?renderer=atlas&minfps=24 or &again=/examples/audio/english_male_1.wav to reuse the first clip's poses.
 // Prints timings; leaves the mp4 as base64 in window.__mp4 for bench/run.mjs to save.
 import {Engine} from "./engine.js";
 const Q = new URLSearchParams(location.search), out = document.getElementById("out");
@@ -19,10 +19,19 @@ try {
   const eng = new Engine({onStatus: (s) => { if (!s.startsWith("rendering frame") || s.endsWith("0 / " + s.split("/ ")[1])) log("· " + s); last = s; }});
   await eng.init();
   log(`init ${eng.timings.init_s.toFixed(1)} s (package ${eng.packageRevision.slice(0, 9)})`);
-  await eng.register(await file(Q.get("face") || "examples/face06.jpg"));
+  await eng.register(await file(Q.get("face") || "../../examples/faces/face06.jpg"));
   log(`register ${eng.timings.register_s.toFixed(2)} s`);
-  const blob = await eng.speak(await file(Q.get("audio") || "examples/english_female_1.wav"), {seed: +(Q.get("seed") || 1)});
-  log("speak " + JSON.stringify(eng.timings.speak));
+  let blob;
+  for (const path of [Q.get("audio") || "../../examples/audio/english_female_1.wav", Q.get("again")].filter(Boolean)) {
+    blob = await eng.speak(await file(path), {seed: +(Q.get("seed") || 1), renderer: Q.get("renderer") || "neural", reusePoses: Q.has("again")});
+    const t = eng.timings.speak;
+    const fps = t.frames / (t.audio_motion_s + t.render_s);
+    log("speak " + JSON.stringify({...t, fps_after_registration:fps}));
+    if (Q.has("minfps")) {
+      const min = Number(Q.get("minfps"));
+      if (!(min > 0 && fps >= min && t.max_frame_loop_ms <= 1000/min)) throw Error(`missed ${min} FPS budget`);
+    }
+  }
   {
     const a = eng.debug.mono16k, n = eng.debug.plan.n, kd = eng.debug.plan.kp_d;
     let ss = 0; for (const v of a) ss += v * v;

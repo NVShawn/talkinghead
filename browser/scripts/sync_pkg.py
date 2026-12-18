@@ -29,6 +29,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--pkg", default=str(ROOT.parent))
     ap.add_argument("--weights", default=str(Path.home() / ".cache" / "ampixa_talkinghead" / "weights"))
+    ap.add_argument("--package-only", action="store_true", help="skip local model copies when serving models from Hugging Face")
     a = ap.parse_args()
     pkg, src = Path(a.pkg), Path(a.pkg) / "ampixa_talkinghead"
     rels = [f"ampixa_talkinghead/{f}" for f in FILES]
@@ -47,6 +48,9 @@ def main():
         shutil.copy2(src / f, dst)
         manifest["files"][f"ampixa_talkinghead/{f}"] = sha256(dst)
     (out / "manifest.json").write_text(json.dumps(manifest, indent=1))
+    if a.package_only:
+        print(f"copied {len(FILES)} package files at {rev[:9]}")
+        return
     models = ROOT / "web" / "models"
     models.mkdir(parents=True, exist_ok=True)
     for f in MODEL_FILES:

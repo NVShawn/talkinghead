@@ -140,7 +140,7 @@ Pick a face and a voice (or upload your own), render on this machine at native s
 [ampixa.com/talkinghead/demo](https://ampixa.com/talkinghead/demo) runs the same networks in a browser tab with
 onnxruntime-web on WebGPU, and the package's own Python code (`ops/`) through Pyodide; nothing is uploaded. It is not
 real time there (about 245 ms per frame on an M4 Pro, because a browser cannot use the Neural Engine). The source is
-in [`browser/`](https://github.com/Ampixa/talkinghead/tree/main/browser): the engine, the Pyodide driver, and the scripts that export and verify the ONNX models.
+in [`browser/`](browser/README.md). For faster local exports, the browser engine also has an opt-in [pose-atlas renderer](browser/README.md#choosing-speed-or-fidelity): it blends representative neural poses on the GPU instead of running both networks for every frame.
 
 Use a frontal photo with the **mouth closed**. Avatar warns when the inner lips are visibly separated. A subtle toothy smile can escape the warning and keep the rendered mouth from closing fully.
 
