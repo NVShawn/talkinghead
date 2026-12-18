@@ -3,6 +3,7 @@
 <style>body{font:1rem system-ui;max-width:48rem;margin:1.5rem auto;padding:0 1rem}video{display:block;max-height:45vh;max-width:100%;margin:1rem 0;background:#eee}textarea{width:100%;box-sizing:border-box}button,input{margin:.5rem 0}pre{white-space:pre-wrap}</style>
 <h1>Local talking portrait</h1>
 <p>Models download on first use. After setup, the photo, text, voice and animation stay in this browser. Every frame is rendered with the full neural model before playback; generating the clip may take considerably longer than playing it.</p>
+<p id="precision"></p>
 <label>Portrait (optional; starts with the example) <input id="photo" type="file" accept="image/*"></label>
 <video id="screen" controls playsinline aria-label="Full-neural portrait video"></video>
 <label for="words">English text (up to 300 characters)</label>
@@ -17,7 +18,11 @@ import {LocalVoice,renderText} from './text-playback.js';
 const el = id => document.getElementById(id);
 const status = s => el('status').textContent = s;
 const stats = (key,data) => { el('metrics').textContent += `${key} ${JSON.stringify(data)}\n`; };
-const engine = new Engine({onStatus:status}), voice = new LocalVoice();
+const mixed = new URLSearchParams(location.search).get('precision') === 'fp16';
+const engine = new Engine({onStatus:status,decoderPrecision:mixed?'mixed-fp16':'fp32'}), voice = new LocalVoice();
+const switchMode=document.createElement('a'); switchMode.href=mixed?'text.html':'?precision=fp16';
+switchMode.textContent=mixed?'Use exact FP32':'Try experimental FP16';
+el('precision').append(mixed?'Experimental FP16 decoder requested (images may differ). ':'Exact neural renderer. ',switchMode);
 const screen = el('screen');
 let selected, posterURL, clipURL, modelsReady = false;
 function clearClip() {
@@ -53,6 +58,7 @@ el('speak').onclick = async () => {
     const {clip,stats:timings} = await renderText(engine,voice,text);
     clearClip(); screen.src = clipURL = URL.createObjectURL(clip);
     stats('render',timings);
+    if (mixed) el('precision').replaceChildren('Decoder used: '+timings.decoder_precision+'. ',switchMode);
     try { await screen.play(); status('Ready'); }
     catch (e) {
       if (e.name !== 'NotAllowedError') throw e;

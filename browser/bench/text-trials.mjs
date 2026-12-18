@@ -3,6 +3,7 @@ import puppeteer from 'puppeteer-core';
 const [url='http://127.0.0.1:8793/browser/web/text.html',portrait] = process.argv.slice(2);
 // Short trials: full neural inference is slower than playback on the reference M4.
 const prompts = ['Good morning!', 'The blue mug is mine.'];
+const precision = new URL(url).searchParams.get('precision')==='fp16' ? 'mixed-fp16' : 'fp32';
 const browser = await puppeteer.launch({executablePath:process.env.CHROME_BIN || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
   headless:true, args:['--enable-unsafe-webgpu', ...(process.platform==='darwin' ? ['--use-angle=metal'] : [])]});
 try {
@@ -43,8 +44,8 @@ try {
   const trials = lines.filter(s=>s.startsWith('render ')).map(s=>JSON.parse(s.slice(7)));
   const portraits = lines.filter(s=>s.startsWith('portrait ')).length;
   if (errors.length || requests.length || portraits !== (portrait ? 2 : 1) || trials.length!==prompts.length ||
-      trials.some(t=>!(t.ready_ms>0 && t.pcm_rms>0 && t.frames>1 && t.renderer==='neural' && t.neural_frames===t.frames))) {
+      trials.some(t=>!(t.ready_ms>0 && t.pcm_rms>0 && t.frames>1 && t.renderer==='neural' && t.decoder_precision===precision && t.neural_frames===t.frames))) {
     throw Error(`Trial failed: ${JSON.stringify({errors,requests,trials:trials.length})}`);
   }
-  console.log('PASS: offline full-neural rendering and playback, one neural evaluation per frame, no network requests.');
+  console.log('PASS: offline full-neural rendering and playback, requested decoder confirmed, no network requests.');
 } finally { await browser.close(); }

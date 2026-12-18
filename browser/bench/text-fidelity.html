@@ -19,23 +19,26 @@ async function motionSamples(pcm,rate) {
 }
 
 const verify = new URLSearchParams(location.search).get('verify');
-const verifyText = verify === 'text' || verify === 'warp';
+const mixed = verify === 'fp16';
+const verifyText = verify === 'text' || verify === 'warp' || mixed;
 if (verifyText) document.querySelector('p').textContent = 'Verify typed speech against the original full-neural audio-file renderer, using identical synthesized samples. Both sides render every frame.';
+if (mixed) document.querySelector('p').textContent='Compare exact vs mixed-precision decoders. Same full-neural warp, audio, keypoints and resolution; no pose atlas.';
 const log = s => { document.querySelector('#out').textContent += s+'\n'; };
 document.querySelector('#run').onclick = async function () {
   this.disabled = true;
-  const engine = new Engine({optimizeWarp:verify === 'warp' ? true : undefined}), voice = new LocalVoice();
+  const engine = new Engine({optimizeWarp:verify === 'warp' ? true : undefined,decoderPrecision:mixed?'mixed-fp16':'fp32'}), voice = new LocalVoice();
   try {
     await Promise.all([engine.init(),voice.init()]);
     const r = await fetch('../../examples/faces/face06.jpg'); if (!r.ok) throw Error('Missing example portrait');
     await engine.register(await r.blob());
     if (!verifyText) log(`Calibration poses: ${await engine.prewarmPortrait(await motionSamples(await voice.synthesize(CALIBRATION),voice.sampleRate))}`);
-    const text = verifyText ? 'Good morning.' : 'Bob bought two purple mugs. Watch my mouth when I say five, nine, and wow.';
+    const text = mixed ? 'Bob bought two purple mugs.' : verifyText ? 'Good morning.' : 'Bob bought two purple mugs. Watch my mouth when I say five, nine, and wow.';
     log(text);
     const pcm = await voice.synthesize(text), audio = wave(pcm,voice.sampleRate), links = [], plans = [];
     for (const renderer of ['neural',verifyText ? 'text' : 'atlas']) {
       // Keep the original ONNX implementation as the oracle, not a second optimized run.
-      engine.optimizeWarp = renderer !== 'neural';
+      if (!mixed) engine.optimizeWarp = renderer !== 'neural';
+      engine.decoderPrecision = mixed && renderer==='text' ? 'mixed-fp16' : 'fp32';
       log(`Rendering ${renderer}…`);
       const clip = renderer === 'text'
         ? (await renderText(engine,{synthesize:async () => pcm,sampleRate:voice.sampleRate},text)).clip
@@ -45,6 +48,7 @@ document.querySelector('#run').onclick = async function () {
       const stats = engine.timings.speak;
       if (stats.neural_frames !== (renderer==='atlas' ? 0 : n)) throw Error('Unexpected renderer or atlas rebuild');
       log(JSON.stringify(stats));
+      if (mixed && renderer==='text' && stats.decoder_precision!=='mixed-fp16') throw Error('Mixed precision fell back; not an FP16 comparison');
       if (verify==='warp' && renderer==='text' && stats.warp_backend!=='tiled-fp32') throw Error('Tiled warp did not qualify; not a speed comparison');
       const link = document.createElement('a'); link.href = URL.createObjectURL(clip); link.download = renderer+'.mp4'; link.textContent = renderer+'.mp4'; links.push(link);
     }

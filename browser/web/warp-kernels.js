@@ -17,17 +17,20 @@ async function layer(d, alloc, bytes, spec, width, scratch) {
   const {ic, oc} = spec, c4=Math.ceil(ic/4), paddedO=Math.ceil(oc/Q)*Q;
   if (ic%4 !== 0 && ic%4 !== 2) throw Error('Unsupported warp channel tail');
   const S=D*width*width, pitch=width+2, plane=pitch*pitch, paddedN=(D+2)*plane*c4;
-  const y=alloc(S*oc*4), weight=alloc(27*c4*paddedO*16), bias=alloc(oc*4);
+  // The source weights are already FP16. On supporting devices keep that storage
+  // format when repacking, then widen on load. Inputs, dots and sums stay FP32.
+  const half=d.features.has('shader-f16'), enable=half?'enable f16;':'', wtype=half?'vec4h':'vec4f';
+  const y=alloc(S*oc*4), weight=alloc(27*c4*paddedO*(half?8:16)), bias=alloc(oc*4);
   const range=([off,len])=>bytes.subarray(off,off+len);
   d.queue.writeBuffer(bias,0,range(spec.bias));
 
-  // Repack ONCE: [O,I,3,3,3] fp16 storage -> [tap,I/4,O,4] exact FP32 values.
-  const packWeights=await pipeline(d,storage(0,'raw','u32')+storage(1,'w','vec4f',true)+`
+  // Repack ONCE: [O,I,3,3,3] -> [tap,I/4,O,4].
+  const packWeights=await pipeline(d,enable+storage(0,'raw','u32')+storage(1,'w',wtype,true)+`
     @compute @workgroup_size(64) fn main(@builtin(global_invocation_id) id:vec3u) {
       let i=id.x; if(i>=${27*c4*paddedO}u){return;} let o=i%${paddedO}u;
       let c=i/${paddedO}u%${c4}u*4u; let tap=i/${paddedO*c4}u; var v=vec4f(0);
       for(var j=0u;j<4u;j++){if(o<${oc}u && c+j<${ic}u){let ix=(o*${ic}u+c+j)*27u+tap; v[j]=unpack2x16float(raw[ix/2u])[ix%2u];}}
-      w[i]=v;
+      w[i]=${wtype}(v);
     }`);
   const raw=d.createBuffer({size:spec.weight[1],usage:GPUBufferUsage.COPY_DST|GPUBufferUsage.STORAGE});
   try {
@@ -49,10 +52,10 @@ async function layer(d, alloc, bytes, spec, width, scratch) {
   // Each invocation reuses P input vectors and Q weight vectors for P*Q dot products.
   const mac=tail=>{
     const lanes=tail?'.xy':'';
-    return emit(Q,j=>`let w${j}=w[(k*${c4}u+c)*${paddedO}u+o+${j}u]${lanes};`)+
+    return emit(Q,j=>`let w${j}=vec4f(w[(k*${c4}u+c)*${paddedO}u+o+${j}u])${lanes};`)+
       emit(P,i=>`let a${i}=x[off+${i*c4}u+c]${lanes};`+emit(Q,j=>`s${i*Q+j}+=dot(a${i},w${j});`));
   };
-  const conv=await pipeline(d,storage(0,'x','vec4f')+storage(1,'w','vec4f')+storage(2,'b','f32')+storage(3,'y','f32',true)+`
+  const conv=await pipeline(d,enable+storage(0,'x','vec4f')+storage(1,'w',wtype)+storage(2,'b','f32')+storage(3,'y','f32',true)+`
     @compute @workgroup_size(8,8) fn main(@builtin(global_invocation_id) id:vec3u) {
       let p=id.x*${P}u;let o=id.y*${Q}u;if(p>=${S}u || o>=${oc}u){return;}
       let base=(p%${width}u+(p/${width}u%${width}u)*${pitch}u+p/${width*width}u*${plane}u)*${c4}u;

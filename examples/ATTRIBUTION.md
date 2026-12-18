@@ -34,7 +34,7 @@ All faces are anonymous adults from Wikimedia Commons; audio is from Google FLEU
 | audio/english_female_1.wav | en_us | female | 12.4 | The approach to obtaining information was different. No longer did pressure reside within individual recall, but the ability to recall text became more of a focus. |
 | audio/english_female_2.wav | en_us | female | 8.6 | Hsieh implied during the election that Ma might flee the country during a time of crisis. |
 
-## Renderer comparison (docs/demo/pose-atlas-comparison.mp4)
+## Renderer comparisons (docs/demo/pose-atlas-comparison.mp4 and docs/demo/mixed-decoder-comparison.mp4)
 
 Both panels animate and crop the same `faces/face06.jpg` by Nithi Anand ([CC BY 2.0](https://creativecommons.org/licenses/by/2.0/); source above). The audio is synthetic Piper LJSpeech speech, not a recording of the pictured person.
 
