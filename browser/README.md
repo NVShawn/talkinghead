@@ -91,6 +91,19 @@ and returns a muxed MP4, not a live stream. Short clips may not amortize setup. 
 setup and final encoder drain; `max_frame_loop_ms` measures the worst individual output iteration **after** setup,
 including GPU completion and encoder backpressure (not a per-frame hardware-encode completion fence).
 
+### See the fidelity tradeoff on typed speech
+
+[Watch the synchronized A/B with mouth close-ups](../docs/demo/pose-atlas-comparison.mp4) · [Inspect the frame with the largest mouth discrepancy, at 0.44 s](../docs/demo/pose-atlas-comparison.jpg).
+Left is the original per-frame **warp + decoder** method on the current compositor. Right is the text demo's **reused calibration atlas**: 18 poses from a different passage, with the three nearest blended per output frame. The prompt was “Bob bought two purple mugs. Watch my mouth when I say five, nine, and wow.” Both clips use one Piper recording, the same portrait, identical source and driving keypoints, and the same 147 timestamps at 25 Hz. The atlas was not fitted to this prompt.
+
+On this M4 run the 5.88 s clip took **83.47 s** to render and mux with full inference versus **0.43 s** with the already-prepared atlas (excludes setup, synthesis and motion planning). On the original-resolution decoded exports, FFmpeg SSIM was **0.981** over the full frame but only **0.866** in the mouth crop (`crop=220:120:315:565`). The background inflates the first number. In the selected still, the reference opens the mouth while the blend keeps the teeth much closer together; eye detail also softens. This compares images, not phoneme correctness or fidelity to real footage.
+
+To repeat with a fresh synth, serve the repository as above, open `/browser/bench/text-fidelity.html`, click **Render comparison**, and download `neural.mp4` and `atlas.mp4`. Links appear only after checking that both motion plans match and no neural frames were recomputed on the atlas pass. Measure the mouth region before any resizing:
+
+```sh
+ffmpeg -i neural.mp4 -i atlas.mp4 -lavfi '[0:v]crop=220:120:315:565[a];[1:v]crop=220:120:315:565[b];[a][b]ssim' -an -f null -
+```
+
 ### Measured on a 10-core GPU Apple M4, Chrome 159 (headless Metal)
 
 `face06.jpg`, 852×1280, seed 1. The first clip is `english_female_1.wav` (309 frames); the warm run uses
