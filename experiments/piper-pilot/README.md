@@ -1,6 +1,8 @@
 # Character WAV → browser-native Piper: Puck pilot
 
-**Result: viable for listening trials, not an automatic voice-match guarantee.** The only character-specific training input was Persona's authorized 15.85 s mono, 24 kHz `puck_voice_reference.wav`. No Kokoro weights, preset or character embedding were supplied. The shared Chatterbox Turbo teacher produced the paired speech. All training happened offline on one RTX PRO 4500 Blackwell Server Edition; playback runs in the existing browser WASM worker. No running Persona character/service was switched.
+**Listening decision: keep the epoch-48 “Piper after training” voice for Puck.** The accepted browser package revision (SHA-256 of ONNX + config) is `1a392491870b124691009890fbe0a749dc40159a188478b666d2bc3e77bdb7a4`. Use this artifact as Puck’s baseline rather than retraining it. This decision does not change the global default voice or qualify other characters.
+
+**Pilot setup.** The only character-specific training input was Persona's authorized 15.85 s mono, 24 kHz `puck_voice_reference.wav`. No Kokoro weights, preset or character embedding were supplied. The shared Chatterbox Turbo teacher produced the paired speech. All training happened offline on one RTX PRO 4500 Blackwell Server Edition; playback runs in the existing browser WASM worker. No running Persona character/service was switched.
 
 ## What was measured
 
