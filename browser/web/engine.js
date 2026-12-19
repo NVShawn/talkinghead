@@ -291,21 +291,31 @@ export class Engine {
     return blob;
   }
 
-  // Live 5 Hz output samples the unchanged 25 Hz motion plan at 0,5,10,… .
-  // Each requested image is a fresh warp + decoder evaluation, never an atlas pose.
-  async prepareLive5(audioFile, {signal} = {}) {
+  get renderBackends() {
+    return {decoder_backend:(this.decoderPrecision==='fp32' && this.optimizeDecoder && this.fastDecoder?.backend) || 'ort',
+      decoder_precision:(this.decoderPrecision==='mixed-fp16' && this.mixedDecoder?.precision) || 'fp32',
+      warp_backend:(this.optimizeWarp && this.tiledWarp?.backend) || 'ort'};
+  }
+
+  prepareLive5(audioFile,options={}) { return this.prepareLive(audioFile,{...options,mode:'fixed5'}); }
+
+  // Auto needs all 25 Hz keypoints available to change cadence without replanning.
+  // Fixed 5 retains the sparse planner. Neither mode renders unrequested images.
+  async prepareLive(audioFile, {signal,mode='auto'} = {}) {
+    if (!['auto','fixed5'].includes(mode)) throw Error('Unknown live cadence');
     if (!this.avatar) throw Error('Register a portrait first.');
     const start = performance.now();
     const {original,mono16k} = await this.decodeAudio(audioFile);
     const decoded = performance.now();
     signal?.throwIfAborted();
-    const plan = await this.#motionPlan(mono16k,{frameStride:5});
+    const frameStride=mode==='fixed5'?5:1, poseHz=FPS/frameStride;
+    const plan = await this.#motionPlan(mono16k,{frameStride});
     const planned = performance.now();
     signal?.throwIfAborted();
     const comp = await this.#buildCompositor(plan), device = ort.env.webgpu.device;
-    const slots = Math.min(Math.ceil(original.duration*5),plan.n);
+    const slots = Math.min(Math.ceil(original.duration*poseHz),plan.n);
     const timings = {audio_decode_ms:decoded-start, motion_plan_ms:planned-decoded, compositor_ms:performance.now()-planned};
-    return {audio:original, slots, timings, close:()=>comp.close(), render:async slot=>{
+    return {audio:original, slots, poseHz, timings, close:()=>comp.close(), render:async slot=>{
       if (!Number.isInteger(slot) || slot<0 || slot>=slots) throw RangeError('Invalid live pose index');
       const bitmap=await this.#withImage(plan,slot,img=>comp.neuralBitmap(img));
       try { await device.queue.onSubmittedWorkDone(); return bitmap; }
@@ -436,8 +446,8 @@ export class Engine {
       if (video.state !== "closed") video.close();
       if (audioEnc && audioEnc.state !== "closed") audioEnc.close();
     }
-    return {blob:new Blob([done()], {type:"video/mp4"}), stats:{renderer, decoder_backend:(this.decoderPrecision==='fp32' && this.optimizeDecoder && this.fastDecoder?.backend) || 'ort', decoder_precision:(this.decoderPrecision === 'mixed-fp16' && this.mixedDecoder?.precision) || 'fp32',
-      decoder_first_frame_error:this.decoderPrecision === 'mixed-fp16' ? this.mixedDecoder?.check : undefined, warp_backend:(this.optimizeWarp && this.tiledWarp?.backend) || 'ort', neural_frames:cached ? 0 : (poses?.anchors.length ?? plan.n-reusedNeutral),
+    return {blob:new Blob([done()], {type:"video/mp4"}), stats:{renderer,...this.renderBackends,
+      decoder_first_frame_error:this.decoderPrecision === 'mixed-fp16' ? this.mixedDecoder?.check : undefined, neural_frames:cached ? 0 : (poses?.anchors.length ?? plan.n-reusedNeutral),
       render_setup_ms:setupMs, max_frame_loop_ms:worst, frames_over_24fps_budget:missed}};
   }
 

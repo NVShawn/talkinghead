@@ -17,7 +17,7 @@ from urllib.parse import urlsplit
 from sync_pkg import FILES
 
 ROOT = Path(__file__).resolve().parents[2]
-DEMO = '/browser/web/text.html?live=5'
+DEMO = '/browser/web/text.html?live=auto'
 
 
 class IsolatedHandler(SimpleHTTPRequestHandler):
@@ -54,7 +54,7 @@ def stage_demo(dest):
     # A real, separate document root. Never proxy the source checkout (including
     # .git), ignored model experiments, a home directory or user uploads.
     web = ROOT / 'browser/web'
-    modules = ('engine', 'gpu-compositor', 'live-five', 'text-playback', 'piper-worker', 'model-cache',
+    modules = ('engine', 'gpu-compositor', 'live-five', 'live-rate', 'text-playback', 'piper-worker', 'model-cache',
                'decoder-kernels', 'decoder-scratch', 'mixed-decoder', 'pose-atlas', 'tiled-warp', 'warp-kernels')
     assets = [web/'text.html', *(web/f'{name}.js' for name in modules), web/'py/web_avatar.py', web/'py/pkg/manifest.json',
               *(web/'py/pkg/ampixa_talkinghead'/f for f in FILES), web/'warp/head.onnx', web/'warp/tail.onnx',

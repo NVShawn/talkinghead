@@ -1,0 +1,23 @@
+<!doctype html><meta charset="utf-8"><title>Adaptive live scheduler check</title><pre id="out">running…</pre>
+<script type="module">
+// Controlled producer rather than neural inference: exercise the real queue/rAF
+// scheduler at rates this machine's full renderer need not be able to reach.
+import {playLive} from '../web/live-five.js';
+const out=document.querySelector('#out');
+try {
+  let duration=2,variable=false;const canvas=document.createElement('canvas');canvas.width=canvas.height=32;
+  const image=new OffscreenCanvas(32,32);image.getContext('2d').fillRect(0,0,32,32);
+  let calls=0,now=()=>performance.now()/1000;
+  const ctx={resume:async()=>{},get currentTime(){return now();},getOutputTimestamp:()=>({contextTime:now()}),
+    createBufferSource:()=>({connect(){},disconnect(){},start(){},stop(){}})};
+  const engine={fS:{},prepareLive:async()=>({slots:duration*25,poseHz:25,audio:{duration},close(){},async render(){
+    const i=calls++;await new Promise(r=>setTimeout(r,variable&&i>=20&&i<31?100:3));return image.transferToImageBitmap();
+  }})};
+  const seen=[],run=()=>playLive(engine,{synthesize:async()=>new Float32Array(1),sampleRate:16000},'test',canvas,ctx,new AbortController().signal,s=>seen.push(s.target));
+  const fast=await run();if(fast.target_fps!==24 || fast.presented<46 || fast.presented>48)throw Error(`Fast case only presented ${fast.presented}/48`);
+  calls=0;seen.length=0;duration=5;variable=true;engine.fS={};const result=await run();
+  const low=seen.findIndex(f=>f<12);
+  if(seen[0]!==24 || low<0 || !seen.slice(low+1).includes(24) || result.presented<=duration*5 || seen.some(f=>f>24))throw Error('Failed adaptive rate transition');
+  out.textContent=JSON.stringify(fast)+'\n'+JSON.stringify(result)+'\nDONE: simulated fast → slow → fast producer';
+} catch(e){out.textContent='ERROR '+(e.stack||e);}
+</script>

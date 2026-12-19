@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {takeDue} from '../web/live-five.js';
 
-const frame=slot=>({slot,bitmap:{closed:false,close(){this.closed=true;}}});
+const frame=slot=>({slot,at:slot,bitmap:{closed:false,close(){this.closed=true;}}});
 test('live clock does not consume future frames',()=>{
   const q=[frame(0),frame(1)]; assert.equal(takeDue(q,-1),undefined); assert.equal(q.length,2);
   assert.equal(takeDue(q,0).slot,0); assert.equal(q[0].slot,1);
