@@ -236,14 +236,14 @@ export class Engine {
   }
 
   async decodeAudio(file) {
-    const ctx = new AudioContext({sampleRate: 48000});
+    // Decoding should not open an audio output device. Keep the same 48 kHz decode
+    // rate and 16 kHz OfflineAudioContext resample as the audio-file reference path.
+    const ctx = new OfflineAudioContext(1,1,48000);
     let buf;
     try {
       buf = await ctx.decodeAudioData(await file.arrayBuffer());
     } catch (e) {
       throw new Error(`could not decode the audio file: ${e.message || e}`);
-    } finally {
-      await ctx.close();
     }
     if (!buf.length) throw new Error("the audio file contains no samples");
     // 16 kHz mono for the models (Web Audio downmixes stereo as 0.5 * (L + R), as librosa's mono mean)
@@ -302,26 +302,30 @@ export class Engine {
   // Each requested image is a fresh warp + decoder evaluation, never an atlas pose.
   async prepareLive5(audioFile, {signal} = {}) {
     if (!this.avatar) throw Error('Register a portrait first.');
+    const start = performance.now();
     const {original,mono16k} = await this.decodeAudio(audioFile);
+    const decoded = performance.now();
     signal?.throwIfAborted();
-    const plan = await this.#motionPlan(mono16k);
+    const plan = await this.#motionPlan(mono16k,{frameStride:5});
+    const planned = performance.now();
     signal?.throwIfAborted();
     const comp = await this.#buildCompositor(plan), device = ort.env.webgpu.device;
-    const slots = Math.min(Math.ceil(original.duration*5),Math.ceil(plan.n/5));
-    return {audio:original, slots, close:()=>comp.close(), render:async slot=>{
+    const slots = Math.min(Math.ceil(original.duration*5),plan.n);
+    const timings = {audio_decode_ms:decoded-start, motion_plan_ms:planned-decoded, compositor_ms:performance.now()-planned};
+    return {audio:original, slots, timings, close:()=>comp.close(), render:async slot=>{
       if (!Number.isInteger(slot) || slot<0 || slot>=slots) throw RangeError('Invalid live pose index');
-      const bitmap=await this.#withImage(plan,slot*5,img=>comp.neuralBitmap(img));
+      const bitmap=await this.#withImage(plan,slot,img=>comp.neuralBitmap(img));
       try { await device.queue.onSubmittedWorkDone(); return bitmap; }
       catch(e) { bitmap.close(); throw e; }
     }};
   }
 
-  async #motionPlan(mono16k, {emotion = null, headMotion = 1, seed = 1} = {}) {
+  async #motionPlan(mono16k, {emotion = null, headMotion = 1, seed = 1, frameStride = 1} = {}) {
     if (!this.avatar) throw Error('Register a portrait first.');
     this.status('planning the motion');
     const wav = this.wa.array(mono16k, 'float32', [mono16k.length]);
     try {
-      const kwargs = {wav, head_motion:headMotion, seed};
+      const kwargs = {wav, head_motion:headMotion, seed, frame_stride:frameStride};
       if (emotion != null) kwargs.emotion = emotion;
       return await this.avatar.plan.callPromisingKwargs(kwargs);
     } catch (e) { throw Error(pyError(e)); } finally { wav.destroy(); }

@@ -33,7 +33,7 @@ Requirements: WebGPU, WebCodecs and WebAssembly JSPI (recent desktop Chrome or E
 
 ```sh
 python3 browser/scripts/sync_pkg.py --package-only
-python3 -m http.server 8793 --bind 127.0.0.1
+python3 browser/scripts/serve.py --port 8793
 ```
 
 Open **http://127.0.0.1:8793/browser/web/text.html** in recent Chrome or Edge, wait for **Ready**, enter English text (1–300 characters) and click **Render and play**. Choose a local portrait or use the example. Setup needs a network connection; synthesis, rendering and playback then work offline in the loaded tab.
@@ -54,6 +54,25 @@ diff neural.frames text.frames
 ```
 
 Before the tiled-warp optimization, on the 10-core GPU M4 in Chrome 159, the matched “Good morning.” trial had **19/19 identical decoded frame checksums**. Two offline UI trials rendered 19 and 36 neural frames at **564–570 ms/frame** including muxing (about 1.8 generated FPS). These are fidelity results, **not** a pass on the 24 FPS generation target.
+
+### Host-side latency: voice, audio decode and live motion planning
+
+The included localhost server sets `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: credentialless`. These allow the dedicated Piper WASM worker to use up to four CPU threads (capped by `navigator.hardwareConcurrency`). For deployment, cross-origin assets must also be compatible with your isolation policy. A plain `python3 -m http.server 8793` or a non-isolated embedding still works with **one** voice thread; a blocked threaded session initialization retries in a fresh one-thread worker. `LocalVoice.init({maxThreads:1})` forces the original execution mode. `tts_threads` reports the chosen pool size.
+
+For live preview, audio features, diffusion, temporal smoothing, blink generation and gestures stay on the **full 25 Hz** timeline. Only after smoothing do we convert and stitch the poses at indices 0, 5, 10, … . The complete export still requests stride 1. Both modes decode audio at the original 48 kHz using an offline context instead of opening an output device just to decode a file; the downstream 16 kHz resample is unchanged.
+
+| Measured on M4 / Chrome 159 | Before | After |
+|---|---:|---:|
+| Warm Piper synthesis, ms per second of generated speech | 116–118 (1 thread) | 61 (2 threads), **35** (4 threads) |
+| Plan a 12.36 s clip for live playback, median | 591 ms / 309 stitch calls | **218 ms / 62 calls** |
+| Of that plan, time outside the JS network bridge¹ | 94 ms | **24 ms** |
+| Audio decode + resample for the same clip, median | 8.1 ms | **6.0 ms** |
+
+¹ The plan includes model execution; the bridge timer includes network calls and waiting, not just GPU arithmetic. Seven interleaved, seeded full-vs-live comparisons (including gestures and head-motion controls) matched **every retained source and driving keypoint bit**. The original and offline audio decode paths produced identical PCM in the browser check. A 40-frame 25 FPS export from fixed audio also matched the earlier decoded-frame checksums and encoded audio payload. Piper normally samples noise, so timing is normalized by actual output duration. Threaded TTS is not claimed to be bit-identical: in a separate zero-noise check, one vs. four threads differed by at most 1.6×10⁻⁶ in PCM sample value.
+
+In a warm isolated-page live trial, a 10.30 s utterance started displaying **1.08 s after submit**: 429 ms TTS, 6 ms audio decode/resampling, 196 ms motion plan, 7 ms compositor setup, and 375 ms GPU preroll (the remainder includes display/audio scheduling). All 52 poses were presented. This improves time to speech and first frame, **not** sustained full-neural GPU generation FPS. The live metrics break these phases out for your hardware.
+
+Reproduce the motion/PCM gate at `/browser/bench/host.html` and the 1/2/4/1-thread voice benchmark at `/browser/bench/host.html?stage=voice`. Use the isolated server for threaded results; the voice benchmark also reports the actual worker thread count.
 
 ### Faster full-neural warp (no pose approximation)
 

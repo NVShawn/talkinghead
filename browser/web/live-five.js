@@ -11,8 +11,9 @@ export function takeDue(queue,slot) {
 export async function playLive5(engine,voice,text,canvas,ctx,signal,onUpdate=()=>{}) {
   const submit=performance.now();
   await ctx.resume(); // called from the Play gesture, before synthesis
-  const pcm=await voice.synthesize(text);signal.throwIfAborted();
-  const track=await engine.prepareLive5(wave(pcm,voice.sampleRate),{signal});
+  const voiceStart=performance.now(),pcm=await voice.synthesize(text),ttsMs=performance.now()-voiceStart;
+  signal.throwIfAborted();
+  const track=await engine.prepareLive5(wave(pcm,voice.sampleRate),{signal}),prepared=performance.now();
   const queue=[];let source,raf,tailTimer,wake,producer,finish,stopped=false,failure;
   let rendered=0,presented=0,next=0,firstPaint,lastPaint,start,maxLate=0;
   const clock=()=>ctx.getOutputTimestamp?.().contextTime ?? ctx.currentTime;
@@ -27,7 +28,7 @@ export async function playLive5(engine,voice,text,canvas,ctx,signal,onUpdate=()=
       signal.throwIfAborted();queue.push({slot:next,bitmap:await track.render(next)});rendered++;next++;
     }
     signal.throwIfAborted();
-    const preroll=rendered;
+    const preroll=rendered, prerollMs=performance.now()-prepared;
     source=ctx.createBufferSource();source.buffer=track.audio;source.connect(ctx.destination);
     const done=new Promise(resolve=>{finish=e=>{if(stopped)return;stopped=true;failure=e;notify();resolve();};});
     signal.addEventListener('abort',abort,{once:true});
@@ -62,6 +63,7 @@ export async function playLive5(engine,voice,text,canvas,ctx,signal,onUpdate=()=
     await done;
     if(failure)throw failure;
     return {target_fps:FPS,planned:track.slots,presented,skipped:track.slots-presented,preroll_frames:preroll,
+      tts_ms:ttsMs,tts_threads:voice.threads,...track.timings,preroll_ms:prerollMs,
       cadence_fps:cadence(),audio_s:track.audio.duration,max_late_ms:maxLate,first_frame_ms:firstPaint==null?null:firstPaint-submit};
   } finally {
     stopped=true;clearTimeout(tailTimer);cancelAnimationFrame(raf);notify();signal.removeEventListener('abort',abort);

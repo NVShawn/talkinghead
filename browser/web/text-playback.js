@@ -2,28 +2,38 @@
 
 export class LocalVoice {
   constructor() {
-    this.worker = new Worker(new URL('./piper-worker.js',import.meta.url),{type:'module'});
     this.pending = new Map();
     this.id = 0;
-    this.worker.onmessage = ({data:{id,result,error}}) => {
+    this.#open();
+  }
+  #open() {
+    const worker = this.worker = new Worker(new URL('./piper-worker.js',import.meta.url),{type:'module'});
+    worker.onmessage = ({data:{id,result,error,retrySingleThread}}) => {
       const task = this.pending.get(id);
       if (!task) return;
       this.pending.delete(id);
-      if (error) task.reject(Error(error)); else task.resolve(result);
+      if (error) task.reject(Object.assign(Error(error),{retrySingleThread})); else task.resolve(result);
     };
-    this.worker.onerror = e => this.close(Error(e.message || 'Could not load the local voice worker.'));
+    worker.onerror = e => { if(this.worker===worker)this.close(Error(e.message || 'Could not load the local voice worker.')); };
   }
-  #call(op,text) {
+  #call(op,text,maxThreads) {
     if (!this.worker) return Promise.reject(Error('Local voice worker is closed.'));
     const id = ++this.id;
     return new Promise((resolve,reject) => {
       this.pending.set(id,{resolve,reject});
-      this.worker.postMessage({id,op,text});
+      this.worker.postMessage({id,op,text,maxThreads});
     });
   }
-  async init() {
-    const {sampleRate} = await this.#call('init');
-    this.sampleRate = sampleRate;
+  async init({maxThreads=4}={}) {
+    if (!Number.isInteger(maxThreads) || maxThreads<1 || maxThreads>4) throw RangeError('maxThreads must be 1–4');
+    let result;
+    try { result=await this.#call('init',undefined,maxThreads); }
+    catch(e){
+      if (!e.retrySingleThread || maxThreads===1) throw e;
+      console.warn('Threaded Piper unavailable; retrying in a fresh single-thread worker.',e);
+      this.close();this.#open();result=await this.#call('init',undefined,1);
+    }
+    this.sampleRate=result.sampleRate;this.threads=result.threads;
   }
   synthesize(text) { return this.#call('speak',text); }
   close(error = Error('Voice closed.')) {
@@ -52,6 +62,6 @@ export async function renderText(engine,voice,text) {
   if (!(rms > 0 && Number.isFinite(rms))) throw Error('Voice returned empty, silent or invalid audio.');
   const synthesized = performance.now();
   const clip = await engine.speak(wave(pcm,voice.sampleRate),{renderer:'neural'});
-  return {clip, stats:{...engine.timings.speak, tts_ms:synthesized-start, ready_ms:performance.now()-start,
+  return {clip, stats:{...engine.timings.speak, tts_ms:synthesized-start, tts_threads:voice.threads, ready_ms:performance.now()-start,
     audio_s:pcm.length/voice.sampleRate, pcm_rms:rms}};
 }

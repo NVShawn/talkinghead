@@ -3,7 +3,6 @@ import * as ort from 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/o
 import {phonemize} from 'https://cdn.jsdelivr.net/npm/phonemizer@1.2.1/dist/phonemizer.js';
 
 const BASE = 'https://huggingface.co/rhasspy/piper-voices/resolve/fec14c5593f04daee96577858146fbe02efa85b3/en/en_US/ljspeech/medium/en_US-ljspeech-medium.onnx';
-ort.env.wasm.numThreads = 1; // no cross-origin isolation requirement
 ort.env.wasm.wasmPaths = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/';
 let config, session;
 
@@ -37,16 +36,22 @@ async function synthesize(text) {
   try { return output.data.slice(); } finally { output.dispose(); }
 }
 
-self.onmessage = async ({data:{id, op, text}}) => {
+self.onmessage = async ({data:{id, op, text, maxThreads}}) => {
+  let retrySingleThread = false;
   try {
     if (op === 'init') {
+      const threads = self.crossOriginIsolated && typeof SharedArrayBuffer !== 'undefined'
+        ? Math.max(1,Math.min(4, maxThreads ?? 4, navigator.hardwareConcurrency || 1)) : 1;
+      ort.env.wasm.numThreads = threads;
       const [meta, model] = await Promise.all([asset(BASE+'.json'), asset(BASE)]);
       config = await meta.json();
-      session = await ort.InferenceSession.create(await model.arrayBuffer(), {executionProviders:['wasm']});
-      self.postMessage({id, result:{sampleRate:config.audio.sample_rate}});
+      const bytes = await model.arrayBuffer();
+      retrySingleThread = threads > 1; // e.g. CSP forbids nested WASM workers
+      session = await ort.InferenceSession.create(bytes, {executionProviders:['wasm']});
+      self.postMessage({id, result:{sampleRate:config.audio.sample_rate,threads:ort.env.wasm.numThreads}});
     } else {
       const pcm = await synthesize(text);
       self.postMessage({id,result:pcm},[pcm.buffer]);
     }
-  } catch (e) { self.postMessage({id,error:String(e.message || e)}); }
+  } catch (e) { self.postMessage({id,error:String(e.message || e),retrySingleThread}); }
 };

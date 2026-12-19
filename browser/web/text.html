@@ -93,7 +93,7 @@ el('speak').onclick = async () => {
 try {
   const start = performance.now();
   await Promise.all([engine.init(),voice.init()]);
-  stats('models',{load_ms:performance.now()-start});
+  stats('models',{load_ms:performance.now()-start,tts_threads:voice.threads});
   const sample = selected || await fetch('../../examples/faces/face06.jpg').then(r=>{
     if (!r.ok) throw Error('Sample portrait unavailable'); return r.blob();
   });

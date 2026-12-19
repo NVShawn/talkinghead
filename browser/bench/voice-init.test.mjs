@@ -1,0 +1,26 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {LocalVoice} from '../web/text-playback.js';
+
+function mockWorkers(t,reply){
+  const prev=globalThis.Worker,workers=[];
+  globalThis.Worker=class {
+    constructor(){workers.push(this);}
+    postMessage(msg){queueMicrotask(()=>this.onmessage({data:{id:msg.id,...reply(msg)}}));}
+    terminate(){this.closed=true;}
+  };
+  t.after(()=>{if(prev===undefined)delete globalThis.Worker;else globalThis.Worker=prev;});
+  return workers;
+}
+test('retries a blocked thread pool using a fresh single-thread worker',async t=>{
+  const workers=mockWorkers(t,({maxThreads})=>maxThreads===1?{result:{sampleRate:22050,threads:1}}:{error:'blocked nested worker',retrySingleThread:true});
+  const voice=new LocalVoice();await voice.init();
+  assert.equal(workers.length,2);assert.ok(workers[0].closed);
+  assert.equal(voice.threads,1);assert.equal(voice.sampleRate,22050);
+  voice.close();assert.ok(workers[1].closed);
+});
+test('unrelated initialization failures are surfaced without another download',async t=>{
+  const workers=mockWorkers(t,()=>({error:'voice download failed',retrySingleThread:false}));
+  const voice=new LocalVoice();await assert.rejects(voice.init(),/voice download failed/);
+  assert.equal(workers.length,1);voice.close();
+});

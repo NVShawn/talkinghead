@@ -210,7 +210,7 @@ class WebAvatar:
         h = h[:, :t50].reshape(h.shape[0], n, 2, -1).mean(2)
         return net("hubert_out", h25=h.astype(np.float32))["feat"][0]
 
-    def _motion_seq(self, aud_feat, emo, rng, noise):
+    def _motion_seq(self, aud_feat, emo, rng, noise, frame_stride=1):
         kw = self.kw
         ch = ConditionHandler(use_emo=True, use_sc=True, use_eye_open=True, use_eye_ball=True, seq_frames=80)
         ch.setup(self.info, emo, eye_f0_mode=kw["eye_f0_mode"], ch_info=kw["ch_info"])
@@ -226,10 +226,15 @@ class WebAvatar:
                 c = np.concatenate([c, np.stack([c[:, -1]] * (a2m.seq_frames - c.shape[1]), 1)], 1)
             res = a2m(c, res)
         res = a2m._smo(res[:, :n], 0, n)
-        return a2m.cvt_fmt(res)
+        # All overlapping predictions and smoothing above stay on the original 25 Hz timeline.
+        # Only convert the final samples the caller will actually display into pose dictionaries.
+        return a2m.cvt_fmt(res[:, ::frame_stride])
 
-    def plan(self, wav, emotion=None, head_motion=1.0, gestures=None, seed=1, noise=None):
-        """wav: float32 mono at 16 kHz. Returns {"n", "kp_s", "kp_d"} (kp: n x 21 x 3 float32, flattened for JS)."""
+    def plan(self, wav, emotion=None, head_motion=1.0, gestures=None, seed=1, noise=None, frame_stride=1):
+        """Return packed poses at source indices 0, stride, ...; n is the packed count."""
+        if frame_stride not in (1, 5):
+            raise ValueError("frame_stride must be 1 (export) or 5 (live)")
+        frame_stride = int(frame_stride)
         wav = np.asarray(wav, dtype=np.float32)
         if len(wav) == 0:
             raise ValueError("the audio contains no samples")
@@ -238,7 +243,7 @@ class WebAvatar:
         rng = np.random.default_rng(seed)
         random.seed(seed)  # as avatar._seed: MotionStitch draws blink timing from `random` (identical to the package)
         np.random.seed(seed)
-        motion = self._motion_seq(feat, _emotion(emotion, self.kw["emo"]), rng, noise)
+        motion = self._motion_seq(feat, _emotion(emotion, self.kw["emo"]), rng, noise, frame_stride)
         kw, info = self.kw, self.info
         ctrl = dict(kw["overall_ctrl_info"])
         if head_motion != 1.0:
@@ -251,9 +256,16 @@ class WebAvatar:
                  is_image_flag=True, x_s_info=info["x_s_info_lst"][0], d0=None, ch_info=kw["ch_info"],
                  overall_ctrl_info=ctrl)
         ms.set_Nd(n)
-        gest = gesture_offsets(list(gestures or []), len(motion))
-        kp = [ms(info["x_s_info_lst"][0], motion[i], **gest[i]) for i in range(len(motion))]
+        gest = gesture_offsets(list(gestures), n) if gestures else None
+        kp = []
+        for slot, pose in enumerate(motion):
+            # Frame 0 initializes d0/fade; subsequent transforms are per-pose. Blink
+            # lookup and gesture controls must use source frame indices, not live slots.
+            i = slot * frame_stride
+            ms.idx = i
+            kp.append(ms(info["x_s_info_lst"][0], pose, **(gest[i] if gest else {})))
         kp_s = np.concatenate([k[0] for k in kp]).astype(np.float32)
         kp_d = np.concatenate([k[1] for k in kp]).astype(np.float32)
-        return to_js({"n": len(motion), "kp_s": to_js(kp_s.ravel()), "kp_d": to_js(kp_d.ravel())},
+        return to_js({"n": len(motion), "source_frames": n, "frame_stride": frame_stride,
+                      "kp_s": to_js(kp_s.ravel()), "kp_d": to_js(kp_d.ravel())},
                      dict_converter=js.Object.fromEntries)

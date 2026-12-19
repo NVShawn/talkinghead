@@ -1,0 +1,73 @@
+<!doctype html><meta charset="utf-8"><title>Browser host-side benchmarks</title><pre id="out">running…</pre>
+<script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/ort.webgpu.min.js"></script>
+<script type="module">
+import {Engine} from '../web/engine.js';
+import {LocalVoice} from '../web/text-playback.js';
+const out=document.querySelector('#out'),log=x=>out.textContent+='\n'+JSON.stringify(x);
+const median=x=>{const a=[...x].sort((a,b)=>a-b);return (a[(a.length-1)>>1]+a[a.length>>1])/2;};
+const bits=a=>new Uint32Array(a.buffer,a.byteOffset,a.length);
+function same(a,b){const u=bits(a),v=bits(b);return u.length===v.length && u.every((x,i)=>x===v[i]);}
+async function voiceTrial(){
+  const prompt='Hello! This portrait is running live at five frames per second. Each new mouth shape is rendered by the neural network right here in your browser, while I speak.';
+  for(const maxThreads of [1,2,4,1]){
+    const voice=new LocalVoice();
+    try {
+      await voice.init({maxThreads});const times=[];
+      for(let i=0;i<4;i++){
+        const start=performance.now(),pcm=await voice.synthesize(prompt),ms=performance.now()-start;
+        if(!pcm.length || !pcm.every(Number.isFinite) || !pcm.some(v=>Math.abs(v)>.001))throw Error('Invalid voice output');
+        if(i)times.push(ms/(pcm.length/voice.sampleRate));
+      }
+      log({isolated:self.crossOriginIsolated,requested:maxThreads,threads:voice.threads,median_ms_per_audio_second:median(times)});
+    } finally { voice.close(); }
+  }
+}
+async function motionTrial(){
+  const engine=new Engine();await engine.init();
+  const fetchBlob=async path=>{const r=await fetch('../../examples/'+path);if(!r.ok)throw Error(`Missing ${path}`);return r.blob();};
+  await engine.register(await fetchBlob('faces/face06.jpg'));
+  const file=await fetchBlob('audio/english_female_1.wav');
+  // Legacy path: same 48 kHz decoder, but it opened an actual output-device context.
+  const reference=async()=>{
+    const ctx=new AudioContext({sampleRate:48000});let original;
+    try{original=await ctx.decodeAudioData(await file.arrayBuffer());}finally{await ctx.close();}
+    const off=new OfflineAudioContext(1,Math.ceil(original.duration*16000),16000),src=off.createBufferSource();
+    src.buffer=original;src.connect(off.destination);src.start();return {original,mono16k:(await off.startRendering()).getChannelData(0)};
+  };
+  let audio;const decode={old:[],offline:[]};
+  for(let i=0;i<6;i++){
+    const out={},order=[['old',reference],['offline',()=>engine.decodeAudio(file)]];
+    for(const [label,fn] of i%2?order.reverse():order){const s=performance.now();out[label]=await fn();if(i)decode[label].push(performance.now()-s);}
+    audio=out.offline;
+    if(!same(audio.mono16k,out.old.mono16k) || !same(audio.original.getChannelData(0),out.old.original.getChannelData(0)))throw Error('Audio parity failed');
+  }
+  log({audio_s:audio.original.duration,decode_old_ms:median(decode.old),decode_offline_ms:median(decode.offline)});
+  const wav=engine.wa.array(audio.mono16k,'float32',[audio.mono16k.length]),originalNet=globalThis.thNet;
+  const gestures=engine.py.runPython("[{'type':'nod','t':1.2,'dur':0.6},{'type':'tilt','t':5}]");
+  let stitchCalls=0,netMs=0;
+  globalThis.thNet=async(name,feeds)=>{const t=performance.now();try{return await originalNet(name,feeds);}finally{netMs+=performance.now()-t;if(name==='stitch')stitchCalls++;}};
+  try {
+    const times={1:[],5:[]},outsideNet={1:[],5:[]};let fullN,liveN;
+    for(let i=0;i<7;i++){
+      const runs={};
+      for(const stride of i%2?[5,1]:[1,5]){
+        stitchCalls=netMs=0;const start=performance.now();
+        const p=await engine.avatar.plan.callPromisingKwargs({wav,seed:i+1,head_motion:i%2?.8:1,gestures,frame_stride:stride});
+        const elapsed=performance.now()-start;runs[stride]=p;
+        if(stitchCalls!==p.n)throw Error(`Unexpected stitch count ${stitchCalls}/${p.n}`);
+        if(i){times[stride].push(elapsed);outsideNet[stride].push(elapsed-netMs);}
+      }
+      fullN=runs[1].n;liveN=runs[5].n;
+      if(liveN!==Math.ceil(fullN/5) || runs[5].source_frames!==fullN)throw Error('Live slot count mismatch');
+      for(const k of ['kp_s','kp_d']){
+        const full=bits(runs[1][k]),live=bits(runs[5][k]);
+        if(live.length!==liveN*63 || !live.every((v,j)=>v===full[Math.floor(j/63)*315+j%63]))throw Error(`Dropped-pose parity failed: ${k}`);
+      }
+    }
+    log({full_frames:fullN,live_slots:liveN,full_plan_ms:median(times[1]),live_plan_ms:median(times[5]),
+      outside_network_bridge_ms:{full:median(outsideNet[1]),live:median(outsideNet[5])},matched_runs:7});
+  } finally {globalThis.thNet=originalNet;gestures.destroy();wav.destroy();}
+}
+try {if(new URLSearchParams(location.search).get('stage')==='voice')await voiceTrial();else await motionTrial();out.textContent+='\nDONE';}
+catch(e){out.textContent+='\nERROR '+(e.stack||e);}
+</script>
