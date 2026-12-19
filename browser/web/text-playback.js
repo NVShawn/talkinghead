@@ -8,11 +8,11 @@ export class LocalVoice {
   }
   #open() {
     const worker = this.worker = new Worker(new URL('./piper-worker.js',import.meta.url),{type:'module'});
-    worker.onmessage = ({data:{id,result,error,retrySingleThread}}) => {
+    worker.onmessage = ({data:{id,result,error,retrySingleThread,cacheStats}}) => {
       const task = this.pending.get(id);
       if (!task) return;
       this.pending.delete(id);
-      if (error) task.reject(Object.assign(Error(error),{retrySingleThread})); else task.resolve(result);
+      if (error) task.reject(Object.assign(Error(error),{retrySingleThread,cacheStats})); else task.resolve(result);
     };
     worker.onerror = e => { if(this.worker===worker)this.close(Error(e.message || 'Could not load the local voice worker.')); };
   }
@@ -32,8 +32,10 @@ export class LocalVoice {
       if (!e.retrySingleThread || maxThreads===1) throw e;
       console.warn('Threaded Piper unavailable; retrying in a fresh single-thread worker.',e);
       this.close();this.#open();result=await this.#call('init',undefined,1);
+      // Count downloads on the original worker too, not just its replacement's hits.
+      if(result.cache && e.cacheStats) for(const key of Object.keys(result.cache)) result.cache[key]+=e.cacheStats[key];
     }
-    this.sampleRate=result.sampleRate;this.threads=result.threads;
+    this.sampleRate=result.sampleRate;this.threads=result.threads;this.cacheStats=result.cache;
   }
   synthesize(text) { return this.#call('speak',text); }
   close(error = Error('Voice closed.')) {

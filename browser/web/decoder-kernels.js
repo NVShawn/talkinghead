@@ -1,16 +1,15 @@
 // Fixed topology for the *pinned* slim512 decoder. Internal images are NHWC vec4f,
 // with a persistent one-pixel zero border so convolution does not branch per tap.
 // Half-stored original weights widen on load. Products, reductions and activations are FP32.
+import {graphBytes} from './model-cache.js';
 import {planScratch} from './decoder-scratch.js';
 
 const DIGEST='f5a6d96bf239bcc866c80055df2450be39233d28f677b8e33a917886fa286541';
 const emit=(n,f)=>Array.from({length:n},(_,i)=>f(i)).join('\n');
 const storage=(i,name,type,rw=false)=>`@group(0) @binding(${i}) var<storage,${rw?'read_write':'read'}> ${name}:array<${type}>;`;
 
-export async function loadFastDecoder(ort,bytes,base) {
-  const r=await fetch(new URL('decoder/manifest.json',base));
-  if(!r.ok) throw Error(`Missing decoder manifest: HTTP ${r.status}`);
-  const table=await r.json(), device=ort.env.webgpu.device;
+export async function loadFastDecoder(ort,bytes,base,cache) {
+  const table=JSON.parse(new TextDecoder().decode(await graphBytes('decoder/manifest.json',base,cache))), device=ort.env.webgpu.device;
   device.pushErrorScope('validation');device.pushErrorScope('out-of-memory');
   let built;
   try { built=await createFastDecoder(ort,bytes,table); }

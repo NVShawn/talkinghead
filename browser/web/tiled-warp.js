@@ -1,17 +1,13 @@
+import {graphBytes} from './model-cache.js';
 import {buildHourglass} from './warp-kernels.js';
 
 // Split only the nine fixed-shape Conv3D+ReLU blocks and their hourglass connections
 // out of warp.onnx. Everything before/after, including GridSample and mask prediction,
 // stays in ORT. The 2 partitions refer back to byte ranges in the original weights.
-export async function loadTiledWarp(ort, bytes, base) {
-  const asset=async name=>{
-    const r=await fetch(new URL(`warp/${name}`,base));
-    if (!r.ok) throw Error(`Missing tiled-warp ${name}: HTTP ${r.status}`);
-    return r;
-  };
-  const [manifest,head,tail]=await Promise.all([asset('manifest.json').then(r=>r.json()),
-    ...['head.onnx','tail.onnx'].map(name=>asset(name).then(r=>r.arrayBuffer()).then(b=>new Uint8Array(b)))]);
-  return createTiledWarp(ort,bytes,manifest,head,tail);
+export async function loadTiledWarp(ort, bytes, base, cache) {
+  const [meta,head,tail]=await Promise.all(['manifest.json','head.onnx','tail.onnx'].map(name=>graphBytes('warp/'+name,base,cache)));
+  const manifest=JSON.parse(new TextDecoder().decode(meta));
+  return createTiledWarp(ort,bytes,manifest,new Uint8Array(head),new Uint8Array(tail));
 }
 
 export async function createTiledWarp(ort, bytes, manifest, headBytes, tailBytes) {

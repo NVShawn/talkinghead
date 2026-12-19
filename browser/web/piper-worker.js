@@ -2,20 +2,12 @@
 import * as ort from 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/ort.wasm.min.mjs';
 import {phonemize} from 'https://cdn.jsdelivr.net/npm/phonemizer@1.2.1/dist/phonemizer.js';
 
+import {ModelCache} from './model-cache.js';
+const cache = new ModelCache('talkinghead-piper-v1');
+
 const BASE = 'https://huggingface.co/rhasspy/piper-voices/resolve/fec14c5593f04daee96577858146fbe02efa85b3/en/en_US/ljspeech/medium/en_US-ljspeech-medium.onnx';
 ort.env.wasm.wasmPaths = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/';
 let config, session;
-
-async function asset(url) {
-  let cache;
-  try { cache = await caches.open('talkinghead-piper-v1'); } catch { /* storage optional */ }
-  const hit = cache && await cache.match(url);
-  if (hit) return hit;
-  const response = await fetch(url);
-  if (!response.ok) throw Error(`Voice download failed: HTTP ${response.status}`);
-  try { await cache?.put(url,response.clone()); } catch { /* still usable without persistent storage */ }
-  return response;
-}
 
 async function synthesize(text) {
   if (typeof text !== 'string' || !text.trim() || text.length > 300) throw Error('Enter 1–300 characters of English text.');
@@ -43,15 +35,14 @@ self.onmessage = async ({data:{id, op, text, maxThreads}}) => {
       const threads = self.crossOriginIsolated && typeof SharedArrayBuffer !== 'undefined'
         ? Math.max(1,Math.min(4, maxThreads ?? 4, navigator.hardwareConcurrency || 1)) : 1;
       ort.env.wasm.numThreads = threads;
-      const [meta, model] = await Promise.all([asset(BASE+'.json'), asset(BASE)]);
-      config = await meta.json();
-      const bytes = await model.arrayBuffer();
+      const [meta, bytes] = await Promise.all([cache.bytes(BASE+'.json'),cache.bytes(BASE)]);
+      config = JSON.parse(new TextDecoder().decode(meta));
       retrySingleThread = threads > 1; // e.g. CSP forbids nested WASM workers
       session = await ort.InferenceSession.create(bytes, {executionProviders:['wasm']});
-      self.postMessage({id, result:{sampleRate:config.audio.sample_rate,threads:ort.env.wasm.numThreads}});
+      self.postMessage({id, result:{sampleRate:config.audio.sample_rate,threads:ort.env.wasm.numThreads,cache:cache.stats}});
     } else {
       const pcm = await synthesize(text);
       self.postMessage({id,result:pcm},[pcm.buffer]);
     }
-  } catch (e) { self.postMessage({id,error:String(e.message || e),retrySingleThread}); }
+  } catch (e) { self.postMessage({id,error:String(e.message || e),retrySingleThread,cacheStats:cache.stats}); }
 };

@@ -14,6 +14,10 @@ Models load from [huggingface.co/ampixa/talkinghead](https://huggingface.co/ampi
 pinned to a commit, and are kept in the browser's Cache Storage after the first visit. The eight ONNX graphs total
 167.9 MB. With the face landmarker and defaults, the model download is 171.7 MB (171,700,729 bytes).
 
+**Repeat visits:** the avatar weights, landmarker, defaults, Piper voice/config and optional local graph assets are read from Cache Storage before attempting a fetch. The demo reports local hits, bytes, fetches, and files that could not be saved. Remote cache keys use the pinned model URL (not expiring CDN redirects); the small graphs/manifests shipped alongside the JS use content-versioned keys in `web/model-cache.js`. Update those keys when regenerating graph assets. Existing avatar and Piper cache names are preserved.
+
+In Chrome on the M4, the default text page reused **17 files / 235.4 MB** after a browser restart, with zero model fetches. Reproduce with `node browser/bench/model-cache.mjs http://127.0.0.1:8793/browser/web/text.html` (requires `puppeteer-core` in `browser/bench`). It uses an empty temporary profile, closes Chrome, then restarts on the same profile with model hosts blocked. This is **model caching**, not full offline page installation: application code and runtime libraries still have to load, and inference sessions must still initialize. Use the same origin (scheme, hostname and port); another profile/origin, cleared or evicted site data, or a new model revision can require fresh downloads. If storage is unavailable or full, the page can still run online.
+
 Requirements: WebGPU, WebCodecs and WebAssembly JSPI (recent desktop Chrome or Edge). The page needs a CSP that allows
 `cdn.jsdelivr.net` scripts, `'wasm-unsafe-eval'`, and `connect-src` to `huggingface.co` / `*.hf.co`.
 

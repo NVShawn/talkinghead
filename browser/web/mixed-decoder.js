@@ -1,15 +1,15 @@
 // Opt-in: unlike FP16 *storage* of originally half weights, FP16 convolutions do
 // change the image. Keep a full-precision session available to recover a bad frame.
+import {graphBytes} from './model-cache.js';
 const DIGEST='f5a6d96bf239bcc866c80055df2450be39233d28f677b8e33a917886fa286541';
 const PIXELS=3*512*512;
 
-export async function loadMixedDecoder(ort,bytes,base) {
+export async function loadMixedDecoder(ort,bytes,base,cache) {
   const device=ort.env.webgpu.device;
   if (!device.features.has('shader-f16')) throw Error('ORT device lacks shader-f16');
   const sha=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),b=>b.toString(16).padStart(2,'0')).join('');
   if (sha!==DIGEST) throw Error('Not the qualified decoder model revision');
-  const r=await fetch(new URL('mixed/decoder-fp16.onnx',base));
-  if (!r.ok) throw Error(`Could not load FP16 decoder graph: HTTP ${r.status}`);
+  const graph=await graphBytes('mixed/decoder-fp16.onnx',base,cache);
   const pipeline=await device.createComputePipelineAsync({layout:'auto',compute:{entryPoint:'main',module:device.createShaderModule({code:`
     @group(0) @binding(0) var<storage,read> img:array<u32>;
     @group(0) @binding(1) var<storage,read_write> flags:array<atomic<u32>>;
@@ -19,7 +19,7 @@ export async function loadMixedDecoder(ort,bytes,base) {
       if(bits>0x3f800000u && bits!=0x80000000u){atomicStore(&flags[0],1u);}
       if(i%256u==0u && bits>0x3c23d70au && bits<0x3f7d70a4u){atomicStore(&flags[1],1u);}
     }`})}});
-  const sess=await ort.InferenceSession.create(new Uint8Array(await r.arrayBuffer()),{executionProviders:[{name:'webgpu',preferredLayout:'NHWC'}],
+  const sess=await ort.InferenceSession.create(new Uint8Array(graph),{executionProviders:[{name:'webgpu',preferredLayout:'NHWC'}],
     preferredOutputLocation:{img:'gpu-buffer'}, externalData:[{path:'decoder.onnx',data:bytes}]});
   const flags=device.createBuffer({size:8,usage:GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST|GPUBufferUsage.COPY_SRC});
   const read=device.createBuffer({size:8,usage:GPUBufferUsage.MAP_READ|GPUBufferUsage.COPY_DST});

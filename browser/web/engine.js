@@ -17,10 +17,11 @@ import {loadFastDecoder} from "./decoder-kernels.js";
 import {loadTiledWarp, guardedWarp, guardedFullPrecision} from "./tiled-warp.js";
 import {loadMixedDecoder, guardedDecoder} from "./mixed-decoder.js";
 
+import {AVATAR_CACHE, ModelCache} from "./model-cache.js";
+
 const FPS = 25, SR = 16000;
 // Models: the public Hugging Face repo, pinned to the published commit so a later upload can never change this page.
 export const HF_MODELS = "https://huggingface.co/ampixa/talkinghead/resolve/4e02c982dae1924c907ea22ecd2d7fe7f1b79e3a/";
-const CACHE = "ampixa-talkinghead-4e02c98";  // Cache Storage: HF's CDN links are signed and change, so cache by our URL
 // warp needs NCHW (ORT WebGPU has no NHWC 3D pooling); appearance is ~3x faster in NCHW; the rest are faster in NHWC
 const NCHW = new Set(["warp", "appearance"]);
 // Keep network intermediates and the compositor's planar RGB input on ORT's device.
@@ -39,6 +40,7 @@ export class Engine {
   constructor({base = new URL(".", import.meta.url).href, models = HF_MODELS, optimizeWarp, optimizeDecoder, decoderPrecision = 'fp32', onStatus = () => {}, onDownload = () => {}} = {}) {
     this.base = base;
     this.models = models;
+    this.modelCache = new ModelCache(AVATAR_CACHE);
     this.optimizeWarp = optimizeWarp;
     this.optimizeDecoder = optimizeDecoder;
     if (!['fp32','mixed-fp16'].includes(decoderPrecision)) throw Error(`Unknown decoder precision: ${decoderPrecision}`);
@@ -62,28 +64,18 @@ export class Engine {
   // a model file from `models`, through Cache Storage; reports bytes to onDownload
   async #model(rel) {
     const url = new URL(rel, this.models).href;
-    let cache = null;
-    try { cache = await caches.open(CACHE); } catch (e) { console.warn("Cache Storage unavailable; models will download every visit", e); }
-    const hit = cache && await cache.match(url);
-    if (hit) { this.#got(rel, 0, 0, true); return hit.arrayBuffer(); }
-    const r = await fetch(url);
-    if (!r.ok) throw new Error(`could not download ${rel}: HTTP ${r.status}`);
-    const total = +r.headers.get("content-length") || 0, parts = [];
-    const reader = r.body.getReader();
-    let done = 0;
-    for (;;) {
-      const {done: end, value} = await reader.read();
-      if (end) break;
-      parts.push(value);
-      done += value.length;
-      this.#got(rel, done, total, false);
-    }
-    const buf = await new Blob(parts).arrayBuffer();
-    if (cache) {
-      try { await cache.put(url, new Response(buf.slice(0), {headers: {"content-type": "application/octet-stream"}})); }
-      catch (e) { console.warn(`could not cache ${rel} (storage full?)`, e); }
-    }
-    return buf;
+    return this.modelCache.bytes(url, {onHit:()=>this.#got(rel,0,0,true), read:async r=>{
+      const total = +r.headers.get("content-length") || 0, parts = [];
+      const reader = r.body.getReader();
+      let done = 0;
+      for (;;) {
+        const {done:end,value} = await reader.read();
+        if (end) break;
+        parts.push(value);done += value.length;
+        this.#got(rel,done,total,false);
+      }
+      return new Blob(parts).arrayBuffer();
+    }});
   }
 
   #got(rel, done, total, cached) {
@@ -122,21 +114,21 @@ export class Engine {
     if (this.optimizeWarp) {
       this.status('preparing full-precision warp kernels');
       try {
-        const fast = await loadTiledWarp(ort,new Uint8Array(bytes[names.indexOf('warp')]),this.base);
+        const fast = await loadTiledWarp(ort,new Uint8Array(bytes[names.indexOf('warp')]),this.base,this.modelCache);
         this.tiledWarp = guardedWarp(ort.env.webgpu.device,this.sessions.get('warp'),fast);
       } catch (e) { console.warn('Using original ONNX warp; optimized kernels unavailable.',e); }
     }
     if (this.optimizeDecoder && this.decoderPrecision === 'fp32') {
       this.status('preparing full-precision decoder kernels');
       try {
-        const fast=await loadFastDecoder(ort,new Uint8Array(bytes[names.indexOf('decoder')]),this.base);
+        const fast=await loadFastDecoder(ort,new Uint8Array(bytes[names.indexOf('decoder')]),this.base,this.modelCache);
         this.fastDecoder=guardedFullPrecision(ort.env.webgpu.device,this.sessions.get('decoder'),fast,'decoder','img');
       } catch(e) { console.warn('Using original ONNX decoder; optimized kernels unavailable.',e); }
     }
     if (this.decoderPrecision === 'mixed-fp16') {
       this.status('preparing experimental mixed-precision decoder');
       try {
-        const fast = await loadMixedDecoder(ort,new Uint8Array(bytes[names.indexOf('decoder')]),this.base);
+        const fast = await loadMixedDecoder(ort,new Uint8Array(bytes[names.indexOf('decoder')]),this.base,this.modelCache);
         this.mixedDecoder = guardedDecoder(ort.env.webgpu.device,this.sessions.get('decoder'),fast);
       } catch (e) { console.warn('Mixed decoder unavailable; using FP32.',e); }
     }
