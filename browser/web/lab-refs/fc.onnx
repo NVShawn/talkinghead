@@ -1,0 +1,50 @@
+onnx.utils.extract_model:é
+;
+fc.weight__h	fc.weightfc.weight__cast"Cast*	
+to 
+›
+feat
+	fc.weight
+fc.bias/fc/Conv_output_0/fc/Conv"Conv*
+	dilations@@ *
+group *
+kernel_shape@@ *
+pads@@@@ *
+strides@@ Extracted from {main_graph}*[€€
+Bfc.weight__hj
+locationdecoder.onnxj
+offset121978j
+length1179648p*M€Bfc.biasj
+locationdecoder.onnxj
+offset1301646j
+length1024pZ
+feat
+
+
+€
+@
+@b,
+/fc/Conv_output_0
+
+
+€
+@
+@j%
+	fc.weight
+
+€
+€
+
+j,
+/fc/Conv_output_0
+
+
+€
+@
+@j
+feat
+
+
+€
+@
+@B

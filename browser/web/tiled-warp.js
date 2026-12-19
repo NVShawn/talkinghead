@@ -4,13 +4,13 @@ import {buildHourglass} from './warp-kernels.js';
 // Split only the nine fixed-shape Conv3D+ReLU blocks and their hourglass connections
 // out of warp.onnx. Everything before/after, including GridSample and mask prediction,
 // stays in ORT. The 2 partitions refer back to byte ranges in the original weights.
-export async function loadTiledWarp(ort, bytes, base, cache) {
+export async function loadTiledWarp(ort, bytes, base, cache, tile) {
   const [meta,head,tail]=await Promise.all(['manifest.json','head.onnx','tail.onnx'].map(name=>graphBytes('warp/'+name,base,cache)));
   const manifest=JSON.parse(new TextDecoder().decode(meta));
-  return createTiledWarp(ort,bytes,manifest,new Uint8Array(head),new Uint8Array(tail));
+  return createTiledWarp(ort,bytes,manifest,new Uint8Array(head),new Uint8Array(tail),tile);
 }
 
-export async function createTiledWarp(ort, bytes, manifest, headBytes, tailBytes) {
+export async function createTiledWarp(ort, bytes, manifest, headBytes, tailBytes, tile) {
   const digest = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),b=>b.toString(16).padStart(2,'0')).join('');
   if (digest !== manifest.sha256 || digest !== '3dd0f1475e1c101b9f4085d65d7fb7e859830e7f7bb3358c0b20f8f9fcf32f31') throw Error('Not the qualified warp model revision');
   const opts={executionProviders:[{name:'webgpu',preferredLayout:'NCHW'}],preferredOutputLocation:'gpu-buffer',
@@ -22,7 +22,7 @@ export async function createTiledWarp(ort, bytes, manifest, headBytes, tailBytes
     tail=await ort.InferenceSession.create(tailBytes,opts);
     const device=ort.env.webgpu.device;
     device.pushErrorScope('validation'); device.pushErrorScope('out-of-memory');
-    try { kernels=await buildHourglass(device,bytes,manifest.layers); }
+    try { kernels=await buildHourglass(device,bytes,manifest.layers,tile); }
     finally {
       const memoryError=await device.popErrorScope(), validationError=await device.popErrorScope();
       if (memoryError || validationError) throw Error((memoryError || validationError).message);

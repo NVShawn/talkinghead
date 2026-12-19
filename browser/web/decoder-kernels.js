@@ -8,11 +8,11 @@ const DIGEST='f5a6d96bf239bcc866c80055df2450be39233d28f677b8e33a917886fa286541';
 const emit=(n,f)=>Array.from({length:n},(_,i)=>f(i)).join('\n');
 const storage=(i,name,type,rw=false)=>`@group(0) @binding(${i}) var<storage,${rw?'read_write':'read'}> ${name}:array<${type}>;`;
 
-export async function loadFastDecoder(ort,bytes,base,cache) {
+export async function loadFastDecoder(ort,bytes,base,cache,options) {
   const table=JSON.parse(new TextDecoder().decode(await graphBytes('decoder/manifest.json',base,cache))), device=ort.env.webgpu.device;
   device.pushErrorScope('validation');device.pushErrorScope('out-of-memory');
   let built;
-  try { built=await createFastDecoder(ort,bytes,table); }
+  try { built=await createFastDecoder(ort,bytes,table,options); }
   finally {
     const oom=await device.popErrorScope(), invalid=await device.popErrorScope();
     if(oom||invalid){built?.close();throw Error((oom||invalid).message);}
@@ -20,7 +20,11 @@ export async function loadFastDecoder(ort,bytes,base,cache) {
   return built;
 }
 
-export async function createFastDecoder(ort,bytes,manifest) {
+export async function createFastDecoder(ort,bytes,manifest,{tap='rgb',split=false}={}) {
+  // Lab-only checkpoints and a separate-pass rounding variant. Production uses
+  // the full fused graph; no lab job can supply shader text, URLs or dimensions.
+  const blocks={fc:0,middle0:1,middle5:6,up0:7,up1:8,rgb:8};
+  if(!Object.hasOwn(blocks,tap))throw Error('Unknown decoder checkpoint');
   const d=ort.env.webgpu.device;
   if(!d.features.has('shader-f16')) throw Error('Decoder requires native half-weight storage');
   const sha=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),x=>x.toString(16).padStart(2,'0')).join('');
@@ -124,22 +128,38 @@ export async function createFastDecoder(ort,bytes,manifest) {
       // The bias result crosses a workgroup-memory barrier before another lane
       // applies modulation. Without this FP32 rounding boundary, contraction
       // changes values even though the algebra of the fused kernel is the same.
+      if(split){
+        const g=conv(prefix+'.mlp_gamma',shared), m=point([norm,g],norm.w,norm.c,'a0*(a1+vec4f(1))');
+        const b=conv(prefix+'.mlp_beta',shared);
+        return point([m,b],norm.w,norm.c,activate?leaky('(a0+a1)'):'a0+a1');
+      }
       const mul=conv(prefix+'.mlp_gamma',shared,{extra:norm,epilogue:(g,n)=>`${n}*(${g}+vec4f(1))`});
       return conv(prefix+'.mlp_beta',shared,{extra:mul,epilogue:(b,m)=>activate?leaky(`(${m}+${b})`):`${m}+${b}`});
     }
-    for(let i=0;i<8;i++){
+    for(let i=0;i<blocks[tap];i++){
       const up=i>=6,block=up?`up_${i-6}`:`G_middle_${i}`;
       if(up)x=resize(x,x.w*2);
       const norm=normalize(x);
       const skip=up?conv(block+'.conv_s',modulated(block+'.norm_s',norm,false)):x;
       const a=conv(block+'.conv_0',modulated(block+'.norm_0',norm,true));
-      x=conv(block+'.conv_1',modulated(block+'.norm_1',normalize(a),true),{extra:skip,epilogue:(v,s)=>`${s}+${v}`});
+      const drive=modulated(block+'.norm_1',normalize(a),true);
+      if(split){const v=conv(block+'.conv_1',drive);x=point([skip,v],v.w,v.c,'a0+a1');}
+      else x=conv(block+'.conv_1',drive,{extra:skip,epilogue:(v,s)=>`${s}+${v}`});
     }
-    x=conv('conv_img.0',point([x],x.w,x.c,leaky('a0')));
-    add(storage(0,'x','f32')+storage(1,'y','f32',true)+`
-      @compute @workgroup_size(64) fn main(@builtin(global_invocation_id) id:vec3u){let i=id.x;let p=i%262144u;let row=p/512u;let col=p%512u;
-        let ch=i/262144u*4u+(row%2u)*2u+col%2u;let pos=(row/2u+1u)*258u+col/2u+1u;
-        y[i]=1./(1.+exp(-x[pos*12u+ch]));}`,[x,output],[12288]);
+    const dims=tap==='rgb'?[1,3,512,512]:[1,x.c,x.w,x.w];
+    if(tap!=='rgb'){
+      const {w,c}=x, n=w*w*c;
+      add(storage(0,'x','f32')+storage(1,'y','f32',true)+`
+        @compute @workgroup_size(64) fn main(@builtin(global_invocation_id) id:vec3u){let i=id.x;
+          let p=i%${w*w}u;let pos=(p/${w}u+1u)*${w+2}u+p%${w}u+1u;
+          y[i]=x[pos*${c}u+i/${w*w}u];}`,[x,output],[n/64]);
+    }else{
+      x=conv('conv_img.0',point([x],x.w,x.c,leaky('a0')));
+      add(storage(0,'x','f32')+storage(1,'y','f32',true)+`
+        @compute @workgroup_size(64) fn main(@builtin(global_invocation_id) id:vec3u){let i=id.x;let p=i%262144u;let row=p/512u;let col=p%512u;
+          let ch=i/262144u*4u+(row%2u)*2u+col%2u;let pos=(row/2u+1u)*258u+col/2u+1u;
+          y[i]=1./(1.+exp(-x[pos*12u+ch]));}`,[x,output],[12288]);
+    }
 
     // Only the halo needs clearing when a slot changes geometry: each op overwrites
     // its complete interior. Clear on reuse, including wrap-around to the next frame.
@@ -173,14 +193,14 @@ export async function createFastDecoder(ort,bytes,manifest) {
       try {
         d.pushErrorScope('validation');d.pushErrorScope('out-of-memory');
         try {
-          buf=d.createBuffer({size:512*512*3*4,usage});
+          buf=d.createBuffer({size:dims.reduce((s,n)=>s*n,4),usage});
           const cmd=d.createCommandEncoder(),pass=cmd.beginComputePass();for(const run of calls)run(pass,feat.gpuBuffer,buf);
           pass.end();d.queue.submit([cmd.finish()]);
         } finally {
           const oom=await d.popErrorScope(),invalid=await d.popErrorScope();
           if(oom||invalid)throw Error((oom||invalid).message);
         }
-        return {img:ort.Tensor.fromGpuBuffer(buf,{dataType:'float32',dims:[1,3,512,512],dispose:()=>buf.destroy()})};
+        return {img:ort.Tensor.fromGpuBuffer(buf,{dataType:'float32',dims,dispose:()=>buf.destroy()})};
       }catch(e){buf?.destroy();throw e;}
     }};
   }catch(e){close();throw e;}

@@ -2,7 +2,7 @@
 // The reference ORT Conv3DNaive sums taps in z,y,x order, then dot(vec4) over input
 // channels (dot(vec2) for a two-channel tail), then adds bias and applies ReLU.
 // Tile *independent outputs*, not the reduction: no reassociation or half-precision MACs.
-const D = 16, P = 4, Q = 4;
+const D = 16;
 const emit = (n, f) => Array.from({length:n}, (_,i)=>f(i)).join('\n');
 const storage = (binding, name, type, write=false) =>
   `@group(0) @binding(${binding}) var<storage,${write?'read_write':'read'}> ${name}:array<${type}>;`;
@@ -13,7 +13,7 @@ function dispatch(cmd,p,bg,x,y=1) {
   const pass=cmd.beginComputePass(); pass.setPipeline(p); pass.setBindGroup(0,bg); pass.dispatchWorkgroups(x,y); pass.end();
 }
 
-async function layer(d, alloc, bytes, spec, width, scratch) {
+async function layer(d, alloc, bytes, spec, width, scratch, P, Q) {
   const {ic, oc} = spec, c4=Math.ceil(ic/4), paddedO=Math.ceil(oc/Q)*Q;
   if (ic%4 !== 0 && ic%4 !== 2) throw Error('Unsupported warp channel tail');
   const S=D*width*width, pitch=width+2, plane=pitch*pitch, paddedN=(D+2)*plane*c4;
@@ -86,7 +86,12 @@ async function resize(d,alloc,channels,inputWidth,up) {
   return {y,run(cmd,x){dispatch(cmd,p,bind(d,p,[x,y]),Math.ceil(n/64));}};
 }
 
-export async function buildHourglass(device,bytes,specs) {
+export async function buildHourglass(device,bytes,specs,tile='p4q4') {
+  // Preset alternate tilings only change independent output work per invocation.
+  // P must divide every volume width (including 4). Production stays at p4q4.
+  const allowed={p4q4:[4,4],p2q4:[2,4],p4q8:[4,8]};
+  if(!Object.hasOwn(allowed,tile))throw Error('Unknown warp tile');
+  const [P,Q]=allowed[tile];
   const owned=[];
   const alloc=size=>{const b=device.createBuffer({size,usage:GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_SRC|GPUBufferUsage.COPY_DST});owned.push(b);return b;};
   const close=()=>owned.forEach(b=>b.destroy());
@@ -98,7 +103,7 @@ export async function buildHourglass(device,bytes,specs) {
     const scratch=alloc(Math.max(...specs.map(({ic},i)=>(D+2)*(widths[i]+2)**2*Math.ceil(ic/4)*16)));
     const layers=[], pools=[], ups=[], joins=[];
     for (let i=0;i<9;i++) {
-      layers.push(await layer(device,alloc,bytes,specs[i],widths[i],scratch));
+      layers.push(await layer(device,alloc,bytes,specs[i],widths[i],scratch,P,Q));
       if(i<4) pools.push(await resize(device,alloc,specs[i].oc,widths[i],false));
       else if(i<8) {
         ups.push(await resize(device,alloc,specs[i].ic,widths[i]/2,true));

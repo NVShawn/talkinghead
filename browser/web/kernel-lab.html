@@ -1,0 +1,8 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><!-- assets --><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="icon" href="data:,"><title>TalkingHead · private GPU lab</title>
+<style>body{font:1rem system-ui;max-width:48rem;margin:auto;padding:1rem}button{padding:.55rem}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#eee;color:#222;padding:.8rem}</style>
+<h1>Private GPU kernel lab</h1>
+<p>Opening this page enrolls this tab for GPU tests for up to eight hours. The first decoder test starts automatically. Keep the device awake and this tab visible for unattended passes; you can pause or close it at any time. GPU tests use memory, power and network for model downloads.</p>
+<p>Only preset tests of the published TalkingHead kernels run here. The lab sends the adapter vendor/architecture, timings, numerical error summaries and test status to the tailnet lab host. No camera, microphone, text, portraits or raw tensors are used. Results never change your speech demo's settings.</p>
+<p>Tab: <code id="tab">joining…</code> · Build: <code id="build"></code></p><button id="toggle">Pause testing</button>
+<p id="status" role="status">Initializing…</p><pre id="report">No completed pass yet.</pre>
+<script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/ort.webgpu.min.js"></script><script type="module" src="./kernel-lab.js"></script></html>
