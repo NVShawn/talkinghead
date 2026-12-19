@@ -1,12 +1,23 @@
-"""Serve the repo on localhost with the isolation headers needed by threaded browser WASM.
+"""Local isolated WebGPU demo server. Use --demo-only before proxying from a tailnet.
 
   python3 browser/scripts/serve.py --port 8793
-For the normal single-thread fallback, plain python3 -m http.server works too.
+  python3 browser/scripts/serve.py --demo-only --port 8797
+  python3 browser/scripts/serve.py --redirect-to https://HOST:8443/ --port 8798
 """
 import argparse
+from contextlib import ExitStack
 from functools import partial
-from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler, SimpleHTTPRequestHandler, ThreadingHTTPServer
+from ipaddress import ip_address, ip_network
 from pathlib import Path
+import shutil
+from tempfile import TemporaryDirectory
+from urllib.parse import urlsplit
+
+from sync_pkg import FILES
+
+ROOT = Path(__file__).resolve().parents[2]
+DEMO = '/browser/web/text.html?live=5'
 
 
 class IsolatedHandler(SimpleHTTPRequestHandler):
@@ -16,11 +27,70 @@ class IsolatedHandler(SimpleHTTPRequestHandler):
         super().end_headers()
 
 
+class DemoHandler(IsolatedHandler):
+    def send_head(self):
+        if urlsplit(self.path).path == '/':
+            self.send_response(302)
+            self.send_header('Location', DEMO)
+            self.end_headers()
+            return None
+        return super().send_head()
+
+    def list_directory(self, path):
+        self.send_error(404)
+
+
+class RedirectHandler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(302)
+        self.send_header('Location', self.server.destination)
+        self.send_header('Content-Length', '0')
+        self.end_headers()
+
+    do_HEAD = do_GET
+
+
+def stage_demo(dest):
+    # A real, separate document root. Never proxy the source checkout (including
+    # .git), ignored model experiments, a home directory or user uploads.
+    web = ROOT / 'browser/web'
+    modules = ('engine', 'gpu-compositor', 'live-five', 'text-playback', 'piper-worker', 'model-cache',
+               'decoder-kernels', 'decoder-scratch', 'mixed-decoder', 'pose-atlas', 'tiled-warp', 'warp-kernels')
+    assets = [web/'text.html', *(web/f'{name}.js' for name in modules), web/'py/web_avatar.py', web/'py/pkg/manifest.json',
+              *(web/'py/pkg/ampixa_talkinghead'/f for f in FILES), web/'warp/head.onnx', web/'warp/tail.onnx',
+              web/'warp/manifest.json', web/'decoder/manifest.json', web/'mixed/decoder-fp16.onnx',
+              ROOT/'examples/faces/face06.jpg', ROOT/'examples/ATTRIBUTION.md',
+              ROOT/'browser/bench/decoder.html', ROOT/'browser/bench/warp.html']
+    for src in assets:
+        if not src.resolve().is_relative_to(ROOT) or src.is_symlink():
+            raise ValueError(f'Refusing to stage external asset: {src.name}')
+        dst = dest / src.relative_to(ROOT)
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(src, dst)
+
+
 if __name__ == '__main__':
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--port', type=int, default=8793)
-    port = ap.parse_args().port
-    handler = partial(IsolatedHandler, directory=str(Path(__file__).resolve().parents[2]))
-    with ThreadingHTTPServer(('127.0.0.1', port), handler) as server:
-        print(f'Local live demo: http://127.0.0.1:{port}/browser/web/text.html?live=5', flush=True)
+    modes = ap.add_mutually_exclusive_group()
+    modes.add_argument('--demo-only', action='store_true', help='serve a minimal snapshot, no directory listings')
+    modes.add_argument('--redirect-to', help='redirect every HTTP request to this fixed HTTPS demo URL')
+    ap.add_argument('--redirect-bind', default='127.0.0.1', help='bind a redirect-only listener to a local Tailscale IPv4 address')
+    args = ap.parse_args()
+    if args.redirect_bind != '127.0.0.1' and (not args.redirect_to or ip_address(args.redirect_bind) not in ip_network('100.64.0.0/10')):
+        ap.error('only the redirect-only listener may bind a Tailscale IPv4 address')
+    with ExitStack() as stack:
+        if args.redirect_to:
+            if urlsplit(args.redirect_to).scheme != 'https' or not urlsplit(args.redirect_to).hostname or any(ord(c)<32 for c in args.redirect_to):
+                ap.error('--redirect-to requires an HTTPS URL')
+            handler = RedirectHandler
+        else:
+            root = ROOT
+            if args.demo_only:
+                root = Path(stack.enter_context(TemporaryDirectory(prefix='talkinghead-demo-')))
+                stage_demo(root)
+            handler = partial(DemoHandler if args.demo_only else IsolatedHandler, directory=str(root))
+        server = stack.enter_context(ThreadingHTTPServer((args.redirect_bind, args.port), handler))
+        server.destination = args.redirect_to
+        print(f'Listening on {args.redirect_bind}:{args.port}', flush=True)
         server.serve_forever()

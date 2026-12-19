@@ -54,6 +54,7 @@ import cv2  # noqa: E402
 import js  # noqa: E402
 from pyodide.ffi import run_sync, to_js  # noqa: E402
 
+from ampixa_talkinghead._ambient import ambient_keypoints  # noqa: E402
 from ampixa_talkinghead._compositor import PutBack  # noqa: E402
 from ampixa_talkinghead.detector import FaceLandmarks  # noqa: E402
 from ampixa_talkinghead.gestures import gesture_offsets  # noqa: E402
@@ -199,6 +200,31 @@ class WebAvatar:
         x0, x1, y0, y1 = pb.roi
         return to_js({"roi": [x0, x1, y0, y1], "mask": to_js(pb.mask_roi.astype(np.float32).ravel()),
                       "map1": to_js(pb.map1.astype(np.int16).ravel()), "map2": to_js(pb.map2.astype(np.uint16).ravel())},
+                     dict_converter=js.Object.fromEntries)
+
+    def ambient(self, mode, duration=4.0, seed=1, fps=FPS):
+        """Native silent-loop motion: no speech features, diffusion or stitch network."""
+        if mode not in ('blink', 'idle') or not math.isfinite(duration) or not 1 <= duration <= 12:
+            raise ValueError('Expected blink or idle, lasting 1–12 seconds')
+        if fps not in (FPS, 2 * FPS):
+            raise ValueError('Expected 25 or 50 fps for an ambient loop')
+        base_n, n = math.ceil(duration * FPS), math.ceil(duration * fps)
+        source = self.info['x_s_info_lst'][0]
+        frame = ambient_keypoints(source, self.kw['delta_eye_arr'], base_n, FPS, seed, idle=mode == 'idle')
+        poses = [frame(i) for i in range(base_n)]
+        s = np.repeat(poses[0][0].reshape(1, 63), n, axis=0).astype(np.float32)
+        native = np.concatenate([dst.reshape(1, 63) for _, dst in poses]).astype(np.float32)
+        if fps == FPS:
+            d = native
+        else:
+            # Preserve every native pose and blink duration; only interpolate the
+            # procedural control trajectory, never the rendered pixels.
+            d = np.empty_like(s)
+            d[::2] = native
+            j = np.arange(n // 2)
+            d[1::2] = (native[j] + native[np.minimum(j + 1, base_n - 1)]) * 0.5
+        return to_js({'n': n, 'kp_s': to_js(s.ravel()), 'kp_d': to_js(d.ravel()),
+                      'neutral': to_js(np.all(s == d, axis=1).astype(np.uint8))},
                      dict_converter=js.Object.fromEntries)
 
     def _audio_features(self, wav, n):

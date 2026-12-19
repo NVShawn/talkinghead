@@ -142,7 +142,7 @@ onnxruntime-web on WebGPU, and the package's own Python code (`ops/`) through Py
 real time there (about 245 ms per frame on an M4 Pro, because a browser cannot use the Neural Engine). The source is
 in [`browser/`](browser/README.md). For faster local exports, the browser engine also has an opt-in [pose-atlas renderer](browser/README.md#choosing-speed-or-fidelity): it blends representative neural poses on the GPU instead of running both networks for every frame.
 
-To play **text** rather than an audio file, try the [client-only text playback demo](browser/README.md#local-text-playback). It synthesizes speech locally and renders every frame with the full neural warp and decoder before playing the finished video. The [optimized WebGPU decoder](browser/README.md#faster-full-neural-gpu-decoder-exact-mode) uses the original weights and checks its output against the reference. It does not blend representative poses.
+To play **text** rather than an audio file, try the [client-only text playback demo](browser/README.md#local-text-playback). It synthesizes speech locally and renders every frame with the full neural warp and decoder before playing the finished video. The [optimized WebGPU decoder](browser/README.md#faster-full-neural-gpu-decoder-exact-mode) uses the original weights and checks its output against the reference. It does not blend representative poses. The browser demo also has [silent blink and idle loops](browser/README.md#silent-blink-and-idle-loops) that can play at 25 or 50 FPS after a one-time local render.
 
 Use a frontal photo with the **mouth closed**. Avatar warns when the inner lips are visibly separated. A subtle toothy smile can escape the warning and keep the rendered mouth from closing fully.
 

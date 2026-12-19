@@ -8,6 +8,10 @@
 <label>Portrait (optional; starts with the example) <input id="photo" type="file" accept="image/*"></label>
 <video id="screen" controls playsinline aria-label="Full-neural portrait video"></video>
 <canvas id="live-screen" hidden aria-label="Live 5 FPS full-neural portrait"></canvas>
+<fieldset><legend>Silent portrait loops</legend>
+<label>Playback <select id="loop-fps"><option value="25">25 FPS</option><option value="50">50 FPS</option></select></label>
+<button id="blink" disabled>Blink</button> <button id="idle" disabled>Idle</button> <button id="loop-off" hidden>Stop loop</button>
+<small>Built once per portrait in this tab. Idle adds gentle head motion.</small></fieldset>
 <label for="words">English text (up to 300 characters)</label>
 <textarea id="words" rows="3" maxlength="300">Hello! This voice and face are both generated right here in your browser.</textarea>
 <button id="speak" disabled>Render and play</button> <button id="stop" hidden>Stop</button>
@@ -35,20 +39,45 @@ const switchMode=document.createElement('a'); switchMode.href=mixed?'text.html':
 switchMode.textContent=mixed?'Use exact FP32':'Try experimental FP16';
 el('precision').append(mixed?'Experimental FP16 decoder requested (images may differ). ':'Exact neural renderer. ',switchMode);
 const screen = el('screen');
-let selected, posterURL, clipURL, controller, modelsReady = false;
+let selected, posterURL, clipURL, controller, loopMode, modelsReady = false;
+const loops=new Map();
+function surface(video){screen.hidden=!video;el('live-screen').hidden=video;}
+function busy(){for(const id of ['speak','photo','blink','idle','loop-off','loop-fps'])el(id).disabled=true;}
+function forgetLoops(){loopMode=null;el('loop-off').hidden=true;for(const url of loops.values())URL.revokeObjectURL(url);loops.clear();}
+async function playLoop(key){
+  const [mode,fps]=key.split(':');
+  clearClip();surface(true);screen.loop=true;screen.muted=true;screen.src=loops.get(key);
+  el('loop-off').hidden=false;
+  try { await screen.play();status(`Playing ${mode} · ${fps} FPS · cached loop`); }
+  catch(e){if(e.name!=='NotAllowedError')throw e;status('Press Play to start the prepared loop.');}
+}
+for(const mode of ['blink','idle'])el(mode).onclick=async()=>{
+  const fps=Number(el('loop-fps').value),key=`${mode}:${fps}`;
+  busy();screen.pause();
+  try {
+    if(!loops.has(key)){
+      controller=new AbortController();el('stop').hidden=false;
+      const {blob,stats:timings}=await engine.ambient(mode,{fps,signal:controller.signal});
+      loops.set(key,URL.createObjectURL(blob));stats('loop',timings);
+    } else stats('loop',{mode,cached:true,playback_fps:fps});
+    loopMode=key;await playLoop(key);
+  } catch(e){status(e.name==='AbortError'?'Ready — stopped.':'Error: '+e.message);}
+  finally{controller=null;el('stop').hidden=true;controls(true);}
+};
+el('loop-off').onclick=()=>{loopMode=null;el('loop-off').hidden=true;if(screen.loop){clearClip();surface(!live);}status('Ready');};
+screen.onended=()=>{if(loopMode && clipURL && screen.src===clipURL && !screen.loop)playLoop(loopMode).catch(e=>status('Error: '+e.message));};
 el('stop').onclick=()=>controller?.abort();
 function clearClip() {
-  screen.pause(); screen.removeAttribute('src'); screen.load();
+  screen.pause();screen.loop=false;screen.muted=false; screen.removeAttribute('src'); screen.load();
   if (clipURL) URL.revokeObjectURL(clipURL);
   clipURL = null;
 }
-function controls(ready) { el('speak').disabled = !ready; el('photo').disabled = false; }
+function controls(ready) { for(const id of ['speak','blink','idle','loop-off','loop-fps'])el(id).disabled=!ready;el('photo').disabled=false; }
 async function portrait(file) {
-  el('photo').disabled = el('speak').disabled = true;
+  busy();clearClip();forgetLoops();surface(!live);
   try {
     const start = performance.now();
     await engine.register(file);
-    clearClip();
     if (posterURL) URL.revokeObjectURL(posterURL);
     screen.poster = posterURL = URL.createObjectURL(file);
     screen.width = engine.photo.width; screen.height = engine.photo.height;
@@ -65,9 +94,9 @@ el('photo').onchange = () => {
 el('speak').onclick = async () => {
   const text = el('words').value.trim();
   if (!text) { status('Enter some English text.'); return; }
-  el('speak').disabled = el('photo').disabled = true;
+  busy();
   try {
-    screen.pause();
+    screen.pause();screen.loop=false;screen.muted=false;surface(!live);
     status('Synthesizing locally…');
     if(live){
       const ctx=new AudioContext();
@@ -77,6 +106,7 @@ el('speak').onclick = async () => {
           status(`Live · frame ${s.slot+1}/${s.planned} · ${s.cadence?s.cadence.toFixed(1)+' FPS':'starting'}`));
         stats('live',result);
         status(`Ready — presented ${result.presented}/${result.planned} frames (${result.cadence_fps.toFixed(1)} FPS).`);
+        if(loopMode) await playLoop(loopMode);
       } finally {await ctx.close();el('stop').hidden=true;controller=null;}
       return;
     }
@@ -98,7 +128,7 @@ try {
   const hits=avatar.hits+speech.hits, fetched=avatar.fetched+speech.fetched, unsaved=avatar.notSaved+speech.notSaved;
   el('model-cache').textContent=`Model cache: ${hits} files (${((avatar.localBytes+speech.localBytes)/1e6).toFixed(1)} MB) loaded locally; ${fetched} fetched.`+
     (unsaved?` ${unsaved} could not be saved for next time.`:'');
-  stats('models',{load_ms:performance.now()-start,tts_threads:voice.threads,cache:{avatar,speech}});
+  stats('models',{gpu:engine.gpuInfo,load_ms:performance.now()-start,tts_threads:voice.threads,cache:{avatar,speech}});
   const sample = selected || await fetch('../../examples/faces/face06.jpg').then(r=>{
     if (!r.ok) throw Error('Sample portrait unavailable'); return r.blob();
   });

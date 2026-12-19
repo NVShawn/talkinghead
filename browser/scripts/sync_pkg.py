@@ -15,7 +15,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-FILES = ["__init__.py", "_compositor.py", "detector.py", "gestures.py", "weights.py", "mp203_index.json",
+FILES = ["__init__.py", "_ambient.py", "_compositor.py", "detector.py", "gestures.py", "weights.py", "mp203_index.json",
          "ops/__init__.py", "ops/audio2motion.py", "ops/condition_handler.py", "ops/crop.py", "ops/eye_info.py",
          "ops/get_mask.py", "ops/motion_stitch.py", "ops/smooth.py"]
 MODEL_FILES = ["common/defaults.json", "common/defaults.npz", "common/face_landmarker.task"]

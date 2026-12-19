@@ -59,6 +59,34 @@ diff neural.frames text.frames
 
 Before the tiled-warp optimization, on the 10-core GPU M4 in Chrome 159, the matched “Good morning.” trial had **19/19 identical decoded frame checksums**. Two offline UI trials rendered 19 and 36 neural frames at **564–570 ms/frame** including muxing (about 1.8 generated FPS). These are fidelity results, **not** a pass on the 24 FPS generation target.
 
+### Silent blink and idle loops
+
+Both the 5 FPS live page and the 25 FPS export page have **Blink**, **Idle**, and a **25 / 50 FPS** loop-rate selector. Blink holds the head and mouth still; idle adds gentle head drift. Build one four-second silent video on first selection, then replay it with the browser's native looping video player (no inference per playback frame). Selecting speech interrupts the loop; the selected loop resumes after speech playback. **Stop** cancels a build; **Stop loop** turns off standby animation. The in-tab cache is per portrait, mode and rate; changing portrait revokes the old videos. No portrait or generated clip is uploaded or persisted in model storage.
+
+The driver reuses `ampixa_talkinghead/_ambient.py`, its calibrated eyelid curve, and the registered source pose; it does not synthesize silence or invoke the speech-motion models. At 50 FPS it samples intermediate *keypoints* between the native 25 Hz controls so a blink doesn't run at double speed. Each distinct displayed pose uses the neural warp/decoder; frames with exactly neutral keypoints can reuse the neutral image. `engine.ambient('idle', {duration:4, fps:50, seed:1})` returns `{blob, stats}`. Check **build_ms** and **neural_frames**, not the loop's playback FPS, when comparing GPU generation performance. The demo reports the browser's GPU vendor/architecture when available. In an M4 Chrome trial over the tailnet HTTPS endpoint, four seconds of blink at 25 FPS encoded 100 frames from 14 neural renders in 3.6 s; idle at 50 FPS encoded 200 frames from 198 neural renders in 37.2 s. Both files had only a video track. Cached replay required zero new renders. Build time depends on the client GPU.
+
+### Serving other GPUs on a tailnet
+
+WebGPU requires a secure browser context. Plain HTTP to a `100.x` address is not equivalent to localhost. Use tailnet-only HTTPS with a trusted certificate; **do not use Funnel**. Keep the backend on loopback and serve a snapshot of *only* the demo assets, not the repository checkout:
+
+```sh
+python3 browser/scripts/sync_pkg.py --package-only
+python3 browser/scripts/serve.py --demo-only --port 8797  # leave running
+# In another terminal, after checking `tailscale serve status` for a free port:
+tailscale serve --bg --https=8443 http://127.0.0.1:8797
+```
+
+Open the HTTPS URL printed by Tailscale Serve on another authorized tailnet device. `/` opens the live demo; `/browser/bench/decoder.html` and `/browser/bench/warp.html` are available for isolated GPU tests. Each browser needs WebGPU, WebCodecs and JSPI; it downloads its own models, and that browser's cache is scoped to the HTTPS origin. The isolation headers for threaded WASM are forwarded. The backend snapshot excludes `.git`, directory listings, ignored local models and unrelated files. Restart it after a code update.
+
+For an optional numeric-IP entry point, run a **redirect-only** listener on the host's own Tailscale address (substitute the actual HTTPS URL):
+
+```sh
+python3 browser/scripts/serve.py --port 8080 --redirect-bind "$(tailscale ip -4)" \
+  --redirect-to 'https://YOUR-MACHINE.YOUR-TAILNET.ts.net:8443/browser/web/text.html?live=5'
+```
+
+The HTTP link redirects to the certificate hostname, so clients must resolve it to the tailnet IP (normally via MagicDNS) and have tailnet access to the requested ports. Stop the Python listeners and run `tailscale serve --https=8443 off` to withdraw this demo without changing other Serve routes. `node browser/bench/ambient-trials.mjs URL` tests silent-loop generation, cached replay and speech handoff.
+
 ### Host-side latency: voice, audio decode and live motion planning
 
 The included localhost server sets `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: credentialless`. These allow the dedicated Piper WASM worker to use up to four CPU threads (capped by `navigator.hardwareConcurrency`). For deployment, cross-origin assets must also be compatible with your isolation policy. A plain `python3 -m http.server 8793` or a non-isolated embedding still works with **one** voice thread; a blocked threaded session initialization retries in a fresh one-thread worker. `LocalVoice.init({maxThreads:1})` forces the original execution mode. `tts_threads` reports the chosen pool size.

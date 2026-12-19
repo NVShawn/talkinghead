@@ -93,6 +93,7 @@ export class Engine {
     const adapter = await navigator.gpu.requestAdapter();
     if (!adapter) throw new Error("WebGPU is present but no GPU adapter is available");
     // Qualify other GPU families before changing their default memory/performance tradeoff.
+    this.gpuInfo={vendor:adapter.info?.vendor || 'unknown',architecture:adapter.info?.architecture || 'unknown'};
     const appleMetal = adapter.info?.vendor === 'apple' && adapter.info?.architecture?.startsWith('metal');
     this.optimizeWarp ??= appleMetal;
     this.optimizeDecoder ??= appleMetal;
@@ -378,11 +379,23 @@ export class Engine {
     }};
   }
 
-  async #render(plan, audio, onFrame, renderer, reusePoses) {
+  // Build a silent, native-rate loop, not a sampled live speech track. The page
+  // keeps the encoded result per portrait so normal video playback does no inference.
+  async ambient(mode, {duration=4, seed=1, fps=FPS, signal}={}) {
+    if (!this.avatar) throw Error('Register a portrait first.');
+    if (!['blink','idle'].includes(mode) || !Number.isFinite(duration) || duration<1 || duration>12) throw Error('Expected blink or idle, lasting 1–12 seconds');
+    signal?.throwIfAborted();
+    if (![25,50].includes(fps)) throw Error('Ambient playback rate must be 25 or 50 FPS');
+    const start=performance.now(), plan=this.avatar.ambient(mode,duration,seed,fps);
+    const {blob,stats}=await this.#render(plan,null,()=>{},'neural',false,signal,fps);
+    return {blob,stats:{mode,frames:plan.n,playback_fps:fps,clip_s:plan.n/fps,build_ms:performance.now()-start,...stats}};
+  }
+
+  async #render(plan, audio, onFrame, renderer, reusePoses, signal, fps=FPS) {
     const {width: W, height: H} = this.photo;
     const cached = renderer === "atlas" && reusePoses && this.poseAtlas;
-    const {muxer, video, audioEnc, done, check} = await this.#encoders(W, H, audio);
-    let poses, compositor, worst = 0, missed = 0, setupMs = 0;
+    const {muxer, video, audioEnc, done, check} = await this.#encoders(W, H, audio, fps);
+    let poses, compositor, neutral, reusedNeutral = 0, worst = 0, missed = 0, setupMs = 0;
     try {
       const start = performance.now();
       if (renderer === "atlas") poses = this.#poses(plan, cached?.bank);
@@ -391,10 +404,16 @@ export class Engine {
       setupMs = performance.now() - start;
       for (let i = 0; i < plan.n; i++) {
         const start = performance.now();
+        signal?.throwIfAborted();
         this.status(`rendering frame ${i + 1} / ${plan.n}`);
-        const init = {timestamp: Math.round(i * 1e6 / FPS), duration: Math.round(1e6 / FPS)};
-        const vf = poses ? compositor.atlasFrame(poses,i,init) : await this.#withImage(plan,i, img => compositor.neuralFrame(img,init));
-        try { video.encode(vf, {keyFrame: i % (2 * FPS) === 0}); } finally { vf.close(); }
+        const init = {timestamp: Math.round(i * 1e6 / fps), duration: Math.round(1e6 / fps)};
+        let vf;
+        if (neutral && plan.neutral[i]) { vf=new VideoFrame(neutral,init); reusedNeutral++; }
+        else {
+          vf=poses ? compositor.atlasFrame(poses,i,init) : await this.#withImage(plan,i,img=>compositor.neuralFrame(img,init));
+          if (plan.neutral?.[i]) neutral=vf.clone(); // identical source/driving keypoints, not an approximation
+        }
+        try { video.encode(vf, {keyFrame: i % (2 * fps) === 0}); } finally { vf.close(); }
         // Include GPU completion in the frame deadline, not just JS command submission. This
         // also yields to browser events without a fixed per-frame progress timer.
         await device.queue.onSubmittedWorkDone();
@@ -406,44 +425,50 @@ export class Engine {
         if (elapsed > 1000 / 24) missed++;
       }
       await video.flush();
-      await encodeAudio(audioEnc, audio);
-      await audioEnc.flush();
+      if(audioEnc){await encodeAudio(audioEnc,audio);await audioEnc.flush();}
+      signal?.throwIfAborted();
       check();
       muxer.finalize();
       if (poses && reusePoses && !cached) this.poseAtlas = {compositor, bank: poses.bank};
     } finally {
+      neutral?.close();
       if (compositor !== this.poseAtlas?.compositor) compositor?.close();
       if (video.state !== "closed") video.close();
-      if (audioEnc.state !== "closed") audioEnc.close();
+      if (audioEnc && audioEnc.state !== "closed") audioEnc.close();
     }
     return {blob:new Blob([done()], {type:"video/mp4"}), stats:{renderer, decoder_backend:(this.decoderPrecision==='fp32' && this.optimizeDecoder && this.fastDecoder?.backend) || 'ort', decoder_precision:(this.decoderPrecision === 'mixed-fp16' && this.mixedDecoder?.precision) || 'fp32',
-      decoder_first_frame_error:this.decoderPrecision === 'mixed-fp16' ? this.mixedDecoder?.check : undefined, warp_backend:(this.optimizeWarp && this.tiledWarp?.backend) || 'ort', neural_frames:cached ? 0 : (poses?.anchors.length ?? plan.n),
+      decoder_first_frame_error:this.decoderPrecision === 'mixed-fp16' ? this.mixedDecoder?.check : undefined, warp_backend:(this.optimizeWarp && this.tiledWarp?.backend) || 'ort', neural_frames:cached ? 0 : (poses?.anchors.length ?? plan.n-reusedNeutral),
       render_setup_ms:setupMs, max_frame_loop_ms:worst, frames_over_24fps_budget:missed}};
   }
 
-  async #encoders(W, H, audio) {
+  async #encoders(W, H, audio, fps) {
     let vcfg = null;
     for (const codec of ["avc1.640033", "avc1.4d0033", "avc1.42003e"]) {
-      const cfg = {codec, width: W, height: H, bitrate: 8e6, framerate: FPS, avc: {format: "avc"}};
+      const cfg = {codec, width: W, height: H, bitrate: 8e6, framerate: fps, avc: {format: "avc"}};
       if ((await VideoEncoder.isConfigSupported(cfg)).supported) { vcfg = cfg; break; }
     }
-    if (!vcfg) throw new Error(`this browser cannot encode H.264 at ${W}x${H}`);
+    let videoCodec='avc';
+    if (!vcfg && !audio) {
+      const cfg={codec:'vp09.00.40.08',width:W,height:H,bitrate:8e6,framerate:fps};
+      if ((await VideoEncoder.isConfigSupported(cfg)).supported) {vcfg=cfg;videoCodec='vp9';}
+    }
+    if (!vcfg) throw new Error(`this browser cannot encode ${audio?'H.264':'H.264 or VP9'} at ${W}x${H}`);
     let acfg = null, acodec = null;
-    for (const [codec, mux] of [["mp4a.40.2", "aac"], ["opus", "opus"]]) {
+    if (audio) for (const [codec, mux] of [["mp4a.40.2", "aac"], ["opus", "opus"]]) {
       const cfg = {codec, sampleRate: audio.sampleRate, numberOfChannels: audio.numberOfChannels, bitrate: 128000};
       if ((await AudioEncoder.isConfigSupported(cfg)).supported) { acfg = cfg; acodec = mux; break; }
     }
-    if (!acfg) throw new Error("this browser cannot encode AAC or Opus audio");
+    if (audio && !acfg) throw new Error("this browser cannot encode AAC or Opus audio");
     const target = new ArrayBufferTarget();
     const muxer = new Muxer({target, fastStart: "in-memory", firstTimestampBehavior: "offset",
-                             video: {codec: "avc", width: W, height: H},
-                             audio: {codec: acodec, sampleRate: audio.sampleRate, numberOfChannels: audio.numberOfChannels}});
+                             video: {codec: videoCodec, width: W, height: H},
+                             ...(audio ? {audio:{codec:acodec,sampleRate:audio.sampleRate,numberOfChannels:audio.numberOfChannels}} : {})});
     const state = {error: null};
     const fail = (what) => (e) => { state.error ??= new Error(`${what} encoder failed: ${e.message || e}`); };
     const video = new VideoEncoder({output: (c, m) => muxer.addVideoChunk(c, m), error: fail("video")});
     video.configure(vcfg);
-    const audioEnc = new AudioEncoder({output: (c, m) => muxer.addAudioChunk(c, m), error: fail("audio")});
-    audioEnc.configure(acfg);
+    const audioEnc = acfg ? new AudioEncoder({output: (c, m) => muxer.addAudioChunk(c, m), error: fail("audio")}) : null;
+    audioEnc?.configure(acfg);
     return {muxer, video, audioEnc, done: () => target.buffer, check: () => { if (state.error) throw state.error; }};
   }
 }
