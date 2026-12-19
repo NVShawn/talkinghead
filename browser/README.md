@@ -1,6 +1,24 @@
 # talkinghead in the browser
 
-The whole pipeline in a browser tab: [ampixa.com/talkinghead/demo](https://ampixa.com/talkinghead/demo). Nothing is uploaded.
+The portrait, typed text and generated speech stay on the device. For the adaptive live demo on `main`, use the checkout below; the [hosted demo](https://ampixa.com/talkinghead/demo) is a separate deployment.
+
+## Quick start: live talking portrait
+
+1. Clone **this repository** and open a terminal in its root (the directory containing `browser/`). The host needs Git and Python 3.10+; no `pip install`, Node.js, model export or server GPU is needed for the demo. The **viewer's** machine needs recent desktop Chrome or Edge with WebGPU enabled, WebCodecs and WebAssembly JSPI.
+2. Run these commands and leave the server running:
+
+   ```sh
+   python3 browser/scripts/sync_pkg.py --package-only
+   python3 browser/scripts/serve.py --port 8793
+   ```
+
+3. Open **[the local live page](http://127.0.0.1:8793/browser/web/text.html?live=auto)**. Wait for **Ready**; the first visit needs internet access for the models (about 235 MB including the voice) and runtime libraries. Start with the example portrait or select a local frontal photo.
+4. Type a short English sentence, leave **Live speech rate** on **Auto · up to 24 FPS**, and click **Start live speech**. The counter shows the GPU-based target and actual displayed rate. A slower GPU may correctly settle near 5 FPS; 24 is a ceiling, not a guarantee.
+5. To try a silent animation, choose **25 FPS** or **50 FPS** under **Silent portrait loops**, then click **Blink** or **Idle**. The first click builds the loop; later clicks replay it immediately in the same tab. **Stop loop** turns it off. This selector does not change the live speech rate.
+
+Press **Ctrl+C** in the terminal to stop serving. To open the demo on a *different* computer, use the [tailnet HTTPS instructions](#serving-other-gpus-on-a-tailnet), not the localhost link. If you see a missing `py/pkg/manifest.json`, run the sync command above; if the page says WebGPU is unavailable, check hardware acceleration and use localhost or trusted HTTPS, not plain HTTP on a remote IP.
+
+## How it runs
 
 | part | what runs it |
 |---|---|
@@ -33,14 +51,7 @@ Requirements: WebGPU, WebCodecs and WebAssembly JSPI (recent desktop Chrome or E
 
 ## Local text playback
 
-`web/text.html` takes **a portrait and English text**, not a speech recording. From the repository root:
-
-```sh
-python3 browser/scripts/sync_pkg.py --package-only
-python3 browser/scripts/serve.py --port 8793
-```
-
-Open **http://127.0.0.1:8793/browser/web/text.html** in recent Chrome or Edge, wait for **Ready**, enter English text (1–300 characters) and click **Render and play**. Choose a local portrait or use the example. Setup needs a network connection; synthesis, rendering and playback then work offline in the loaded tab.
+For a **finished MP4** rather than live speech, start the server from the [quick start](#quick-start-live-talking-portrait), then open **http://127.0.0.1:8793/browser/web/text.html** in recent Chrome or Edge, wait for **Ready**, enter English text (1–300 characters) and click **Render and play**. Choose a local portrait or use the example. Setup needs a network connection; synthesis, rendering and playback then work offline in the loaded tab.
 
 The local Piper worker uses the [LJSpeech medium voice](https://huggingface.co/rhasspy/piper-voices/tree/fec14c5593f04daee96577858146fbe02efa85b3/en/en_US/ljspeech/medium) (~63.5 MB extra weights), eSpeak NG and ORT/WASM. Its 22.05 kHz mono PCM is wrapped losslessly and passed to `engine.speak(audio, {renderer:"neural"})`. **Every planned frame runs the original warp and decoder at full resolution.** The demo does not synthesize a calibration passage, build an atlas, interpolate frames or fall back to blending. The browser buffers the finished MP4 and plays it with synchronized audio and native replay controls. If autoplay is blocked, press Play on the video.
 
