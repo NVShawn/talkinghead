@@ -1,6 +1,6 @@
 <!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Local talking portrait</title><link rel="icon" href="data:,">
-<style>body{font:1rem system-ui;max-width:48rem;margin:1.5rem auto;padding:0 1rem}[hidden]{display:none!important}video,canvas{display:block;max-height:45vh;max-width:100%;margin:1rem 0;background:#eee}textarea{width:100%;box-sizing:border-box}button,input{margin:.5rem 0}pre{white-space:pre-wrap}</style>
+<style>body{font:1rem system-ui;max-width:48rem;margin:1.5rem auto;padding:0 1rem}[hidden]{display:none!important}video,canvas{display:block;max-height:45vh;max-width:100%;margin:1rem 0;background:#eee}textarea{width:100%;box-sizing:border-box}button,input{margin:.5rem 0}pre{white-space:pre-wrap;overflow-wrap:anywhere}</style>
 <h1>Local talking portrait</h1>
 <p id="intro">Models download on first use. After setup, the photo, text, voice and animation stay in this browser. Every frame is rendered with the full neural model before playback; generating the clip may take considerably longer than playing it.</p>
 <p id="model-cache" role="status">Checking this browser’s model cache…</p>
@@ -8,6 +8,11 @@
 <label>Portrait (optional; starts with the example) <input id="photo" type="file" accept="image/*"></label>
 <video id="screen" controls playsinline aria-label="Full-neural portrait video"></video>
 <canvas id="live-screen" hidden aria-label="Live full-neural portrait"></canvas>
+<fieldset><legend>GPU performance · exact rendering</legend>
+<button id="benchmark" disabled>Benchmark this GPU</button> <button id="bench-cancel" hidden>Cancel benchmark</button>
+<button id="copy-gpu" disabled>Copy result</button> <button id="forget-gpu" disabled>Forget selection and reload</button>
+<small>Tests warp and decoder separately against the original. On a phone this can take minutes; the candidates can need about 82–103 MiB (warp) and 156 MiB (decoder) of extra buffers. Keep this tab visible. Cancel takes effect between GPU operations.</small>
+<pre id="gpu-report" aria-live="polite"></pre></fieldset>
 <fieldset><legend>Silent portrait loops</legend>
 <label>Playback <select id="loop-fps"><option value="25">25 FPS</option><option value="50">50 FPS</option></select></label>
 <button id="blink" disabled>Blink</button> <button id="idle" disabled>Idle</button> <button id="loop-off" hidden>Stop loop</button>
@@ -41,10 +46,10 @@ const switchMode=document.createElement('a'); switchMode.href=mixed?'text.html':
 switchMode.textContent=mixed?'Use exact FP32':'Try experimental FP16';
 el('precision').append(mixed?'Experimental FP16 decoder requested (images may differ). ':'Exact neural renderer. ',switchMode);
 const screen = el('screen');
-let selected, posterURL, clipURL, controller, loopMode, modelsReady = false;
+let selected, posterURL, clipURL, controller, loopMode, lastReport, modelsReady = false;
 const loops=new Map();
 function surface(video){screen.hidden=!video;el('live-screen').hidden=video;}
-function busy(){for(const id of ['speak','photo','blink','idle','loop-off','loop-fps','speech-rate'])el(id).disabled=true;}
+function busy(){for(const id of ['speak','photo','blink','idle','loop-off','loop-fps','speech-rate','benchmark','forget-gpu'])el(id).disabled=true;}
 function forgetLoops(){loopMode=null;el('loop-off').hidden=true;for(const url of loops.values())URL.revokeObjectURL(url);loops.clear();}
 async function playLoop(key){
   const [mode,fps]=key.split(':');
@@ -74,7 +79,33 @@ function clearClip() {
   if (clipURL) URL.revokeObjectURL(clipURL);
   clipURL = null;
 }
-function controls(ready) { for(const id of ['speak','blink','idle','loop-off','loop-fps','speech-rate'])el(id).disabled=!ready;el('photo').disabled=false; }
+function controls(ready) {
+  for(const id of ['speak','blink','idle','loop-off','loop-fps','speech-rate'])el(id).disabled=!ready;
+  el('photo').disabled=false;el('benchmark').disabled=!ready||mixed;el('forget-gpu').disabled=!ready||!engine.savedGPUChoices;
+}
+el('copy-gpu').onclick=async()=>{
+  try{await navigator.clipboard.writeText(JSON.stringify(lastReport,null,2));status('Copied GPU benchmark result.');}
+  catch{status('Clipboard unavailable — select the gpu_benchmark row below to copy it.');}
+};
+el('forget-gpu').onclick=()=>{engine.forgetGPUChoices();location.reload();};
+el('bench-cancel').onclick=()=>controller?.abort();
+el('benchmark').onclick=async()=>{
+  const resumeLoop=loopMode && screen.loop && !screen.paused;
+  busy();screen.pause();lastReport=null;el('copy-gpu').disabled=true;controller=new AbortController();el('bench-cancel').hidden=false;
+  const rows=[],ms=n=>n==null?'not qualified':`${n.toFixed(1)} ms`;
+  const progress=async s=>{el('gpu-report').textContent=[...rows,s].join('\n');status('Benchmarking GPU…');
+    await new Promise(r=>setTimeout(r,0));}; // yield for repaint/cancel outside the timed interval
+  try {
+    const report=await engine.benchmarkGPU({signal:controller.signal,onProgress:progress,onStage:r=>{
+      rows.push(`${r.stage}: ORT ${ms(r.reference_ms)} · tiled ${ms(r.candidate_ms)} → ${r.selected}\n${r.reason}`);
+    }});
+    el('gpu-report').textContent=rows.join('\n')+
+      (report.saved?'\nApplied and saved in this browser.':'\nApplied for this session only.');
+    lastReport=report;el('copy-gpu').disabled=false;stats('gpu_benchmark',report);status('Ready — GPU benchmark complete.');
+  } catch(e){const message=e.name==='AbortError'?'Cancelled; no new profile saved.':'Benchmark failed: '+e.message;
+    el('gpu-report').textContent=[...rows,message].join('\n');status('Ready — '+message);}
+  finally{controller=null;el('bench-cancel').hidden=true;controls(true);if(resumeLoop)screen.play().catch(()=>{});}
+};
 async function portrait(file) {
   busy();clearClip();forgetLoops();surface(!live);
   try {
@@ -133,6 +164,8 @@ try {
     stats('voice',{name:'Puck · WAV-to-Piper pilot'});
   };
   await Promise.all([engine.init(),voiceReady()]);
+  if(mixed)el('gpu-report').textContent='Switch to exact mode to benchmark kernels.';
+  else if(engine.savedGPUChoices)el('gpu-report').textContent=`Saved selection: warp ${engine.savedGPUChoices.warp} · decoder ${engine.savedGPUChoices.decoder}.`;
   const avatar=engine.modelCache.stats, speech=voice.cacheStats;
   const hits=avatar.hits+speech.hits, fetched=avatar.fetched+speech.fetched, unsaved=avatar.notSaved+speech.notSaved;
   el('model-cache').textContent=`Model cache: ${hits} files (${((avatar.localBytes+speech.localBytes)/1e6).toFixed(1)} MB) loaded locally; ${fetched} fetched.`+

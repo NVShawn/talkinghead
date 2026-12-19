@@ -15,8 +15,9 @@ export async function playLive(engine,voice,text,canvas,ctx,signal,onUpdate=()=>
   signal.throwIfAborted();
   const track=await engine.prepareLive(wave(pcm,voice.sampleRate),{signal,mode}),prepared=performance.now();
   const auto=mode==='auto';
-  const rate=auto && history.get(engine.fS) || new LiveRate();
-  if(auto)history.set(engine.fS,rate);
+  const prior=auto && history.get(engine.fS);
+  const rate=prior && prior.epoch===engine.kernelEpoch ? prior.rate : new LiveRate();
+  if(auto)history.set(engine.fS,{epoch:engine.kernelEpoch,rate});
   const targetFPS=()=>auto?rate.fps:5;
   const queue=[];let source,raf,tailTimer,wake,producer,finish,stopped=false,failure;
   let rendered=0,presented=0,firstPaint,lastPaint,start,maxLate=0,probes=0;

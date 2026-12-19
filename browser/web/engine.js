@@ -13,8 +13,9 @@ import {ArrayBufferTarget, Muxer} from "https://cdn.jsdelivr.net/npm/mp4-muxer@5
 
 import {planPoses} from "./pose-atlas.js";
 import {createCompositor} from "./gpu-compositor.js";
+import {profileKey,readChoices,saveChoices,unsupported,measureStage,STAGES,TILED} from './gpu-benchmark.js';
 import {loadFastDecoder} from "./decoder-kernels.js";
-import {loadTiledWarp, guardedWarp, guardedFullPrecision} from "./tiled-warp.js";
+import {loadTiledWarp, sameFeatures, guardedFullPrecision} from "./tiled-warp.js";
 import {loadMixedDecoder, guardedDecoder} from "./mixed-decoder.js";
 
 import {AVATAR_CACHE, ModelCache} from "./model-cache.js";
@@ -95,8 +96,7 @@ export class Engine {
     // Qualify other GPU families before changing their default memory/performance tradeoff.
     this.gpuInfo={vendor:adapter.info?.vendor || 'unknown',architecture:adapter.info?.architecture || 'unknown'};
     const appleMetal = adapter.info?.vendor === 'apple' && adapter.info?.architecture?.startsWith('metal');
-    this.optimizeWarp ??= appleMetal;
-    this.optimizeDecoder ??= appleMetal;
+
     this.status("loading Python runtime");
     const t0 = performance.now();
     const [py, landmarker] = await Promise.all([this.#initPython(), this.#initLandmarker()]);
@@ -112,19 +112,21 @@ export class Engine {
       this.status(`preparing model ${i + 1} / ${names.length}`);
       await this.#session(names[i], bytes[i]);
     }
-    if (this.optimizeWarp) {
-      this.status('preparing full-precision warp kernels');
+    const device=ort.env.webgpu.device;
+    // Only persist choices for the known immutable model URL, never mutable custom weights.
+    const info=device.adapterInfo?.vendor ? device.adapterInfo : adapter.info;
+    this.gpuProfileKey=this.models===HF_MODELS ? profileKey(info,device,this.models,navigator.userAgent) : null;
+    device.lost.then(event=>{this.gpuLost=event.message || event.reason || 'unknown reason';});
+    this.savedGPUChoices=readChoices(this.gpuProfileKey);
+    this.optimizeWarp ??= this.savedGPUChoices ? this.savedGPUChoices.warp===TILED : appleMetal;
+    this.optimizeDecoder ??= this.savedGPUChoices ? this.savedGPUChoices.decoder===TILED : appleMetal;
+    for(const stage of STAGES){
+      if(!(stage==='warp'?this.optimizeWarp:this.optimizeDecoder && this.decoderPrecision==='fp32'))continue;
+      this.status('preparing full-precision '+stage+' kernels');
       try {
-        const fast = await loadTiledWarp(ort,new Uint8Array(bytes[names.indexOf('warp')]),this.base,this.modelCache);
-        this.tiledWarp = guardedWarp(ort.env.webgpu.device,this.sessions.get('warp'),fast);
-      } catch (e) { console.warn('Using original ONNX warp; optimized kernels unavailable.',e); }
-    }
-    if (this.optimizeDecoder && this.decoderPrecision === 'fp32') {
-      this.status('preparing full-precision decoder kernels');
-      try {
-        const fast=await loadFastDecoder(ort,new Uint8Array(bytes[names.indexOf('decoder')]),this.base,this.modelCache);
-        this.fastDecoder=guardedFullPrecision(ort.env.webgpu.device,this.sessions.get('decoder'),fast,'decoder','img');
-      } catch(e) { console.warn('Using original ONNX decoder; optimized kernels unavailable.',e); }
+        const raw=await this.#buildCandidate(stage,new Uint8Array(bytes[names.indexOf(stage)]));
+        this.#installCandidate(stage,raw);
+      }catch(e){this.forgetGPUChoices();console.warn('Using original ONNX '+stage,e);}
     }
     if (this.decoderPrecision === 'mixed-fp16') {
       this.status('preparing experimental mixed-precision decoder');
@@ -134,6 +136,67 @@ export class Engine {
       } catch (e) { console.warn('Mixed decoder unavailable; using FP32.',e); }
     }
     this.timings.init_s = (performance.now() - t0) / 1000;
+  }
+
+  forgetGPUChoices(){this.savedGPUChoices=null;saveChoices(this.gpuProfileKey,null);}
+
+  async #buildCandidate(stage,bytes){
+    const reason=unsupported(stage,ort.env.webgpu.device);if(reason)throw Error(reason);
+    const model=bytes ?? new Uint8Array(await this.#model('web/'+stage+'.onnx'));
+    return (stage==='warp'?loadTiledWarp:loadFastDecoder)(ort,model,this.base,this.modelCache);
+  }
+
+  #installCandidate(stage,raw){
+    const wrapper=guardedFullPrecision(ort.env.webgpu.device,this.sessions.get(stage),raw,stage,
+      stage==='warp'?'feat':'img',sameFeatures,()=>this.forgetGPUChoices());
+    if(stage==='warp')this.tiledWarp=wrapper;else this.fastDecoder=wrapper;
+  }
+
+  async benchmarkGPU({signal,onProgress=()=>{},onStage=()=>{}}={}){
+    if(!this.avatar || this.decoderPrecision!=='fp32')throw Error('Register a portrait in exact mode first');
+    if(this.gpuTestRunning)throw Error('Benchmark already running');
+    this.gpuTestRunning=true;
+    const device=ort.env.webgpu.device,photo=this.fS,features=[],keys=[],pending={},report={};
+    const sync=async()=>{
+      await device.queue.onSubmittedWorkDone();
+      if(this.gpuLost)throw Error('GPU device lost; reload before retrying: '+this.gpuLost);
+    };
+    try {
+      const plan=this.avatar.ambient('idle',1,1,25);
+      for(const i of [0,8,16,12]){
+        const key=kp=>new ort.Tensor('float32',kp.subarray(i*63,(i+1)*63),[1,21,3]);
+        keys.push({f_s:photo,kp_s:key(plan.kp_s),kp_d:key(plan.kp_d)});
+      }
+      for(const stage of STAGES){
+        signal?.throwIfAborted();
+        const existing=stage==='warp'?this.tiledWarp:this.fastDecoder;
+        report[stage]=await measureStage({stage,field:stage==='warp'?'feat':'img',reference:this.sessions.get(stage),
+          candidate:existing?.candidate, reason:unsupported(stage,device),prepareCandidate:async()=>pending[stage]=await this.#buildCandidate(stage),
+          feeds:i=>stage==='warp'?keys[i]:{feat:features[i%features.length]},sync,
+          equals:(a,b)=>sameFeatures(device,a,b),keepReference:stage==='warp'?t=>features.push(t):null,signal,progress:onProgress});
+        onStage(report[stage]);
+        if(report[stage].selected==='ort' && pending[stage]){await pending[stage].close();delete pending[stage];}
+        if(existing?.candidate && report[stage].candidate_ms===null){await existing.close();this.forgetGPUChoices();}
+      }
+      await sync();signal?.throwIfAborted();if(this.fS!==photo)throw Error('Portrait changed during benchmark');
+      const choices={},retired=[];
+      for(const stage of STAGES){
+        choices[stage]=report[stage].selected;
+        if(choices[stage]===TILED){
+          if(pending[stage]){this.#installCandidate(stage,pending[stage]);delete pending[stage];}
+        }else{retired.push((stage==='warp'?this.tiledWarp:this.fastDecoder)?.close());}
+      }
+      this.optimizeWarp=choices.warp===TILED;this.optimizeDecoder=choices.decoder===TILED;
+      this.kernelEpoch=(this.kernelEpoch??0)+1; // remeasure Auto FPS on the next utterance
+      const saved=saveChoices(this.gpuProfileKey,choices);this.savedGPUChoices=saved?choices:null;
+      await Promise.all(retired);
+      return {gpu:this.gpuInfo,...report,saved};
+    } finally {
+      try {
+        for(const t of features)t.dispose();for(const k of keys){k.kp_s.dispose();k.kp_d.dispose();}
+        await Promise.allSettled(Object.values(pending).map(raw=>raw.close()));
+      } finally {this.gpuTestRunning=false;}
+    }
   }
 
   async #initPython() {
