@@ -12,7 +12,7 @@ const options={executionProviders:[{name:'webgpu',preferredLayout:'NHWC'}],prefe
 const equal=(a,b)=>a.length===b.length && a.every((v,i)=>v===b[i]);
 document.querySelector('#run').onclick=async function(){
   this.disabled=true;
-  const engine=new Engine(),voice=new LocalVoice(),samples=new Map();
+  const engine=new Engine({optimizeDecoder:false}),voice=new LocalVoice(),samples=new Map();
   try {
     await Promise.all([engine.init(),voice.init()]);
     const second=new URLSearchParams(location.search).get('case')==='2';

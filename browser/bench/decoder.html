@@ -1,0 +1,35 @@
+<!doctype html><meta charset="utf-8"><title>FP32 decoder parity and speed</title><pre id="out">running…</pre>
+<script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/ort.webgpu.min.js"></script>
+<script type="module">
+import {HF_MODELS} from '../web/engine.js';
+import {loadFastDecoder} from '../web/decoder-kernels.js';
+import {sameFeatures} from '../web/tiled-warp.js';
+const out=document.querySelector('#out');
+try {
+  const response=await fetch(new URLSearchParams(location.search).get('model') || HF_MODELS+'web/decoder.onnx');
+  if (!response.ok) throw Error(`decoder.onnx HTTP ${response.status}`);
+  const bytes=new Uint8Array(await response.arrayBuffer());
+  const original=await ort.InferenceSession.create(bytes,{executionProviders:[{name:'webgpu',preferredLayout:'NHWC'}],preferredOutputLocation:'gpu-buffer'});
+  const device=ort.env.webgpu.device, fast=await loadFastDecoder(ort,bytes,new URL('../web/',location.href));
+  let seed=19103;
+  const data=new Float32Array(256*64*64),buffer=device.createBuffer({size:data.byteLength,usage:GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_SRC|GPUBufferUsage.COPY_DST});
+  const feat=ort.Tensor.fromGpuBuffer(buffer,{dataType:'float32',dims:[1,256,64,64]});
+  const times={original:[],tiled:[]};
+  for(let i=0;i<14;i++){
+    for(let j=0;j<data.length;j++)data[j]=i===0?0:(((seed=Math.imul(seed,1664525)+1013904223|0)>>>0)/4294967296-.5)*(i%3+1);
+    device.queue.writeBuffer(buffer,0,data);await device.queue.onSubmittedWorkDone();
+    const order=[['original',original],['tiled',fast]], images={};
+    for(const [label,sess] of i%2 ? order.reverse() : order){
+      const start=performance.now();images[label]=(await sess.run({feat})).img;
+      await device.queue.onSubmittedWorkDone();if(i>=2)times[label].push(performance.now()-start);
+    }
+    if(!await sameFeatures(device,images.original,images.tiled))throw Error(`FP32 RGB mismatch at input ${i}`);
+    images.original.dispose();images.tiled.dispose();
+  }
+  for(const [label,ms] of Object.entries(times)){
+    ms.sort((a,b)=>a-b);out.textContent+=`\n${label}: median ${((ms[5]+ms[6])/2).toFixed(2)} ms, max ${ms.at(-1).toFixed(2)} ms`;
+  }
+  out.textContent+=`\npersistent decoder buffers: ${(fast.bytes/2**20).toFixed(1)} MiB`;
+  fast.close();await original.release();feat.dispose();buffer.destroy();out.textContent+='\nDONE: 14 bit-identical raw RGB tensors';
+} catch(e) {out.textContent+='\nERROR '+(e.stack||e);}
+</script>

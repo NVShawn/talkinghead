@@ -13,7 +13,8 @@ import {ArrayBufferTarget, Muxer} from "https://cdn.jsdelivr.net/npm/mp4-muxer@5
 
 import {planPoses} from "./pose-atlas.js";
 import {createCompositor} from "./gpu-compositor.js";
-import {loadTiledWarp, guardedWarp} from "./tiled-warp.js";
+import {loadFastDecoder} from "./decoder-kernels.js";
+import {loadTiledWarp, guardedWarp, guardedFullPrecision} from "./tiled-warp.js";
 import {loadMixedDecoder, guardedDecoder} from "./mixed-decoder.js";
 
 const FPS = 25, SR = 16000;
@@ -35,10 +36,11 @@ export function checkBrowser() {
 
 export class Engine {
   // base: where engine.js's py/ files live; models: where web/*.onnx and common/* live (default: the HF repo)
-  constructor({base = new URL(".", import.meta.url).href, models = HF_MODELS, optimizeWarp, decoderPrecision = 'fp32', onStatus = () => {}, onDownload = () => {}} = {}) {
+  constructor({base = new URL(".", import.meta.url).href, models = HF_MODELS, optimizeWarp, optimizeDecoder, decoderPrecision = 'fp32', onStatus = () => {}, onDownload = () => {}} = {}) {
     this.base = base;
     this.models = models;
     this.optimizeWarp = optimizeWarp;
+    this.optimizeDecoder = optimizeDecoder;
     if (!['fp32','mixed-fp16'].includes(decoderPrecision)) throw Error(`Unknown decoder precision: ${decoderPrecision}`);
     this.decoderPrecision = decoderPrecision;
     this.status = onStatus;
@@ -99,7 +101,9 @@ export class Engine {
     const adapter = await navigator.gpu.requestAdapter();
     if (!adapter) throw new Error("WebGPU is present but no GPU adapter is available");
     // Qualify other GPU families before changing their default memory/performance tradeoff.
-    this.optimizeWarp ??= adapter.info?.vendor === 'apple' && adapter.info?.architecture?.startsWith('metal');
+    const appleMetal = adapter.info?.vendor === 'apple' && adapter.info?.architecture?.startsWith('metal');
+    this.optimizeWarp ??= appleMetal;
+    this.optimizeDecoder ??= appleMetal;
     this.status("loading Python runtime");
     const t0 = performance.now();
     const [py, landmarker] = await Promise.all([this.#initPython(), this.#initLandmarker()]);
@@ -121,6 +125,13 @@ export class Engine {
         const fast = await loadTiledWarp(ort,new Uint8Array(bytes[names.indexOf('warp')]),this.base);
         this.tiledWarp = guardedWarp(ort.env.webgpu.device,this.sessions.get('warp'),fast);
       } catch (e) { console.warn('Using original ONNX warp; optimized kernels unavailable.',e); }
+    }
+    if (this.optimizeDecoder && this.decoderPrecision === 'fp32') {
+      this.status('preparing full-precision decoder kernels');
+      try {
+        const fast=await loadFastDecoder(ort,new Uint8Array(bytes[names.indexOf('decoder')]),this.base);
+        this.fastDecoder=guardedFullPrecision(ort.env.webgpu.device,this.sessions.get('decoder'),fast,'decoder','img');
+      } catch(e) { console.warn('Using original ONNX decoder; optimized kernels unavailable.',e); }
     }
     if (this.decoderPrecision === 'mixed-fp16') {
       this.status('preparing experimental mixed-precision decoder');
@@ -303,8 +314,8 @@ export class Engine {
     const warp = (this.optimizeWarp && this.tiledWarp) || this.sessions.get('warp');
     const {feat} = await warp.run({f_s:this.fS, kp_s:key(plan.kp_s), kp_d:key(plan.kp_d)});
     try {
-      const decoder = (this.decoderPrecision === 'mixed-fp16' && this.mixedDecoder) || this.sessions.get('decoder');
-      const {img} = decoder === this.mixedDecoder ? await decoder.run({feat},this.fS) : await decoder.run({feat});
+      const candidate = this.decoderPrecision === 'mixed-fp16' ? this.mixedDecoder : this.optimizeDecoder && this.fastDecoder;
+      const {img} = candidate ? await candidate.run({feat},this.fS) : await this.sessions.get('decoder').run({feat});
       try { return consume(img); } finally { img.dispose(); }
     } finally { feat.dispose(); }
   }
@@ -391,7 +402,7 @@ export class Engine {
       if (video.state !== "closed") video.close();
       if (audioEnc.state !== "closed") audioEnc.close();
     }
-    return {blob:new Blob([done()], {type:"video/mp4"}), stats:{renderer, decoder_precision:(this.decoderPrecision === 'mixed-fp16' && this.mixedDecoder?.precision) || 'fp32',
+    return {blob:new Blob([done()], {type:"video/mp4"}), stats:{renderer, decoder_backend:(this.decoderPrecision==='fp32' && this.optimizeDecoder && this.fastDecoder?.backend) || 'ort', decoder_precision:(this.decoderPrecision === 'mixed-fp16' && this.mixedDecoder?.precision) || 'fp32',
       decoder_first_frame_error:this.decoderPrecision === 'mixed-fp16' ? this.mixedDecoder?.check : undefined, warp_backend:(this.optimizeWarp && this.tiledWarp?.backend) || 'ort', neural_frames:cached ? 0 : (poses?.anchors.length ?? plan.n),
       render_setup_ms:setupMs, max_frame_loop_ms:worst, frames_over_24fps_budget:missed}};
   }

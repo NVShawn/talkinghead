@@ -4,7 +4,7 @@ The whole pipeline in a browser tab: [ampixa.com/talkinghead/demo](https://ampix
 
 | part | what runs it |
 |---|---|
-| neural inference | onnxruntime-web 1.31 on WebGPU, with a checked FP32 WGSL implementation of the warp hourglass on Apple Metal |
+| neural inference | onnxruntime-web 1.31 on WebGPU; the full-neural warp hourglass and decoder have parity-checked FP32 WGSL implementations on Apple Metal |
 | face crop, eye state, motion conditioning and smoothing, stitching, gestures, paste-back maps | the package's own `ampixa_talkinghead/ops/` etc., unchanged, in Pyodide 0.29 (numpy + OpenCV) |
 | face landmarks | MediaPipe tasks-vision 1.2.3 (same `face_landmarker.task` as the package) |
 | audio decode / resample | Web Audio |
@@ -55,7 +55,7 @@ Before the tiled-warp optimization, on the 10-core GPU M4 in Chrome 159, the mat
 
 ### Faster full-neural warp (no pose approximation)
 
-The original warp's nine 3×3×3 convolutions in the hourglass are expensive in ORT's generic Conv3D shader. `web/warp-kernels.js` packs the unchanged weights once and computes a 4×4 tile of independent outputs per invocation, reusing input and weight loads. It retains FP32 accumulation in the original tap/channel order, including the two-channel tail. Pooling, skip connections and nearest upsampling stay at the original shapes. ORT still runs the rest of the warp and the entire decoder on every frame.
+The original warp's nine 3×3×3 convolutions in the hourglass are expensive in ORT's generic Conv3D shader. `web/warp-kernels.js` packs the unchanged weights once and computes a 4×4 tile of independent outputs per invocation, reusing input and weight loads. It retains FP32 accumulation in the original tap/channel order, including the two-channel tail. Pooling, skip connections and nearest upsampling stay at the original shapes. ORT still runs the rest of the warp. The following measurements used the original ORT decoder; the optimized decoder is measured separately below.
 
 Default on Apple Metal adapters; elsewhere the original ORT warp remains the default. `new Engine({optimizeWarp:false})` forces the reference, `true` explicitly tries the candidate. On each new portrait, the first optimized warp output is checked **bit for bit** against ORT before use. A mismatch, missing assets, unsupported model revision or kernel failure falls back to the original neural path, **not** an atlas. The first-frame check adds latency. The optimized warp uses about 103 MiB of additional persistent WebGPU buffers without `shader-f16`, or about 82 MiB with it, plus ORT session overhead. On supporting devices the repacked weights stay in their original FP16 storage format and widen on load; every dot product and sum still uses FP32. This storage optimization also applies to exact mode. `timings.speak.warp_backend` identifies which path actually ran.
 
@@ -71,9 +71,27 @@ All 14 tested warp feature tensors (two warmups plus 12 measured poses) matched 
 
 To reproduce, serve the repository as above. `/browser/bench/warp.html` benchmarks the warp alone; `/browser/bench/text-fidelity.html?verify=warp` compares two complete renders and fails if the candidate fell back. Compare downloaded `neural.mp4` and `text.mp4` with the frame checksum command above. `browser/export/split_warp.py path/to/warp.onnx` (Python ONNX 1.24) regenerates `web/warp/`: two small ONNX graph partitions and a manifest of weight offsets, pinned to the original download's SHA-256. Ship those files with the JS; no second set of trained weights is needed.
 
+### Faster full-neural GPU decoder (exact mode)
+
+The default exact text demo now uses `web/decoder-kernels.js` on Apple Metal when available. It computes all 74 learned convolutions with the original weights and resolution. It keeps intermediates in one layout, with a zero border, and reuses weights across four pixels and four output channels per thread. The weights widen from their original FP16 storage **before** FP32 multiplication. At the 4× nearest-neighbor expansion, phases 1 and 2 have identical 3×3 neighborhoods along each axis: compute the three unique phases, then restore the duplicate before the next convolution. No frame or distinct neighborhood is approximated. Fused modulation and residual kernels hand the rounded bias result to a neighboring lane via workgroup memory; simply fusing the arithmetic changed RGB bits and was rejected.
+
+`new Engine({optimizeDecoder:false})` forces the original decoder. `true` explicitly tries the GPU implementation. The additional model asset is an ~12 KB manifest indexing the existing pinned download, not another set of weights. Persistent decoder buffers on the M4: **155.7 MiB** in addition to keeping the reference session. The runtime compares **all** raw RGB bits on the first frame of each new portrait, uses the original output if that check fails, and falls back to ORT on failure. This first-use check costs an extra decode; it is not included in the warmed decoder-only benchmark. See `timings.speak.decoder_backend` (`tiled-fp32` or `ort`).
+
+Measured on a 10-core GPU M4, Chrome 159, headless Metal:
+
+| Matched comparison | Original GPU decoder | Optimized GPU decoder |
+|---|---:|---:|
+| Decoder alone, median (12 warmed, alternating order, GPU completion timed) | 232.80 ms | **114.05 ms** |
+| `face06`, 19 frames, render + mux | 6.34 s | **3.84 s** |
+| `face04`, 47 frames, render + mux | 14.98 s | **9.12 s** |
+
+The clip trials used the same optimized warp and checked identical keypoints in both passes. Both clips had **identical decoded frame checksums, timestamps and audio payloads**; the decoder-only gate also matched every FP32 bit in 14 raw RGB tensors. Two additional offline text trials rendered all 18 and 35 planned frames with the optimized decoder and made no post-setup HTTP requests. These are measured cases, not a universal equivalence or timing guarantee. The 47-frame clip generated at **5.15 FPS** (194 ms/frame); it plays at 25 FPS after rendering. **24 FPS generation is still unmet**, and the warp alone also exceeds that budget on this GPU.
+
+Reproduce with `/browser/bench/decoder.html` and `/browser/bench/text-fidelity.html?verify=decoder` (append `&case=2` for the second portrait). The latter holds the warp fixed and refuses to call an ORT fallback an optimization. Use the decoded-frame diff command above for the two downloads. `python browser/export/decoder_manifest.py /path/to/published/decoder.onnx` regenerates `web/decoder/manifest.json`.
+
 ### Optional mixed FP16 decoder (not pixel-identical)
 
-Keep the default for exact output. To try lower precision, open **`/browser/web/text.html?precision=fp16`** or construct `new Engine({decoderPrecision:'mixed-fp16'})` before `init()`. It still evaluates warp and decoder for **every** pose, at full resolution. The 74 decoder convolutions reuse the existing half-stored kernels and round their inputs, biases and outputs to FP16; normalization, residual arithmetic, resize, sigmoid, the compositor, and warp computation remain FP32. This changes pixel values; it does not blend poses or repeat frames.
+Keep the default for exact output. On the tested M4, the new exact GPU decoder is also faster than the previously measured ORT mixed decoder. The historical mixed-precision comparisons below used the original ORT decoder as the FP32 reference. To try lower precision, open **`/browser/web/text.html?precision=fp16`** or construct `new Engine({decoderPrecision:'mixed-fp16'})` before `init()`. It still evaluates warp and decoder for **every** pose, at full resolution. The 74 decoder convolutions reuse the existing half-stored kernels and round their inputs, biases and outputs to FP16; normalization, residual arithmetic, resize, sigmoid, the compositor, and warp computation remain FP32. This changes pixel values; it does not blend poses or repeat frames.
 
 The opt-in graph (`web/mixed/decoder-fp16.onnx`, ~164 KiB) references the existing pinned decoder weights by byte offset. The engine keeps the original FP32 session for fallback. It checks the first decoded face of each portrait against the reference in raw RGB before paste-back (RMS ≤0.005 and max ≤0.05 on [0,1]). Every mixed output also gets a non-finite/range check and a check for entirely saturated sampled pixels. If a check fails, it uses FP32 for that frame and the rest of the session. These are gross-error safeguards, not a guarantee of perceptual or per-frame parity. Unsupported `shader-f16`, incompatible weights or initialization failure also leave FP32 active. Check `timings.speak.decoder_precision` for the mode actually used.
 

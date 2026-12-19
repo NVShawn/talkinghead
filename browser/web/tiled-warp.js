@@ -60,24 +60,30 @@ export async function sameFeatures(device,a,b) {
 }
 
 export function guardedWarp(device,reference,fast,check=sameFeatures) {
+  return guardedFullPrecision(device,reference,fast,'warp','feat',check);
+}
+
+// Shared gate for an exact GPU replacement. Keep the untouched ONNX session as the
+// oracle, not another optimized implementation. Never return a mismatching frame.
+export function guardedFullPrecision(device,reference,fast,label,field,check=sameFeatures) {
   let qualifiedPhoto, disabled=false;
   return {
     get backend() {return disabled?'ort':qualifiedPhoto?'tiled-fp32':'unverified';},
-    async run(feeds) {
+    async run(feeds,photo=feeds.f_s) {
       if (disabled) return reference.run(feeds);
       let candidate, baseline;
       try {
         candidate=await fast.run(feeds);
-        if (qualifiedPhoto!==feeds.f_s) {
+        if (!qualifiedPhoto || qualifiedPhoto!==photo) {
           baseline=await reference.run(feeds);
-          if (!await check(device,baseline.feat,candidate.feat)) throw Error('Warp features differ from full-neural reference');
-          qualifiedPhoto=feeds.f_s; baseline.feat.dispose();
+          if (!await check(device,baseline[field],candidate[field])) throw Error(`${label} output differs from full-neural reference`);
+          qualifiedPhoto=photo; baseline[field].dispose();
         }
         return candidate;
       } catch(e) {
-        disabled=true; qualifiedPhoto=null; candidate?.feat.dispose();
-        console.warn('Tiled warp disabled; using original ONNX warp.',e);
-        try { await fast.close(); } catch (cleanup) { console.warn('Could not release tiled warp',cleanup); }
+        disabled=true; qualifiedPhoto=null; candidate?.[field].dispose();
+        console.warn(`Tiled ${label} disabled; using original ONNX session.`,e);
+        try { await fast.close(); } catch (cleanup) { console.warn(`Could not release tiled ${label}`,cleanup); }
         return baseline ?? reference.run(feeds);
       }
     }
