@@ -5,6 +5,7 @@
   python3 browser/scripts/serve.py --redirect-to https://HOST:8443/ --port 8798
 """
 import argparse
+import hashlib
 import json
 import re
 from contextlib import ExitStack
@@ -24,6 +25,11 @@ DEMO = '/browser/web/text.html?live=auto'
 
 class IsolatedHandler(SimpleHTTPRequestHandler):
     def end_headers(self):
+        path = urlsplit(getattr(self, 'path', '')).path
+        if re.search(r'\.[0-9a-f]{16}\.js$', path):
+            self.send_header('Cache-Control', 'private, max-age=31536000, immutable')
+        elif path.endswith(('.html', '.js', '.py')) or path == '/':
+            self.send_header('Cache-Control', 'no-cache')
         self.send_header('Cross-Origin-Opener-Policy', 'same-origin')
         self.send_header('Cross-Origin-Embedder-Policy', 'credentialless')
         super().end_headers()
@@ -50,6 +56,31 @@ class RedirectHandler(BaseHTTPRequestHandler):
         self.end_headers()
 
     do_HEAD = do_GET
+
+
+def version_demo_modules(dest, assets):
+    """Keep an HTML/ESM/worker graph on one build; leave model URLs and cache keys alone."""
+    files = sorted((p for p in assets if p.suffix in ('.html', '.js')), key=lambda p: p.as_posix())
+    digest = hashlib.sha256(b'demo-esm-v1\0')
+    for p in files:
+        digest.update(p.relative_to(dest).as_posix().encode() + b'\0' + p.read_bytes() + b'\0')
+    build = digest.hexdigest()[:16]
+    modules = {p.resolve() for p in files if p.suffix == '.js'}
+    specifier = re.compile(r'''(['"])((?:\./|\.\./)[\w./-]+)\.js\1''')
+    for p in files:
+        def rewrite(m):
+            if (p.parent / (m[2] + '.js')).resolve() not in modules:
+                raise ValueError(f'Unstaged module {m[2]}.js referenced by {p.name}')
+            return f'{m[1]}{m[2]}.{build}.js{m[1]}'
+        text = specifier.sub(rewrite, p.read_text())
+        if p.suffix == '.js':
+            versioned = p.with_suffix(f'.{build}.js')
+            versioned.write_text(text)
+            # Diagnostics importing the old name still get the same module instance.
+            p.write_text(f"export * from './{versioned.name}';\n")
+        else:
+            p.write_text(text.replace('<meta charset="utf-8">', f'<meta charset="utf-8"><meta name="demo-build" content="{build}">', 1))
+    return build
 
 
 def stage_demo(dest, voice_pilot=False):
@@ -84,6 +115,7 @@ def stage_demo(dest, voice_pilot=False):
         dst = dest / src.relative_to(ROOT)
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(src, dst)
+    return version_demo_modules(dest, [dest / src.relative_to(ROOT) for src in assets])
 
 
 if __name__ == '__main__':
@@ -108,7 +140,7 @@ if __name__ == '__main__':
             root = ROOT
             if args.demo_only:
                 root = Path(stack.enter_context(TemporaryDirectory(prefix='talkinghead-demo-')))
-                stage_demo(root, args.voice_pilot)
+                print('Demo build:', stage_demo(root, args.voice_pilot), flush=True)
             handler = partial(DemoHandler if args.demo_only else IsolatedHandler, directory=str(root))
         server = stack.enter_context(ThreadingHTTPServer((args.redirect_bind, args.port), handler))
         server.destination = args.redirect_to

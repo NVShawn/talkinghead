@@ -105,7 +105,7 @@ python3 browser/scripts/serve.py --demo-only --port 8797  # leave running
 tailscale serve --bg --https=8443 http://127.0.0.1:8797
 ```
 
-Open the HTTPS URL printed by Tailscale Serve on another authorized tailnet device. `/` opens the live demo; `/browser/bench/decoder.html` and `/browser/bench/warp.html` are available for isolated GPU tests. Each browser needs WebGPU, WebCodecs and JSPI; it downloads its own models, and that browser's cache is scoped to the HTTPS origin. The isolation headers for threaded WASM are forwarded. The backend snapshot excludes `.git`, directory listings, ignored local models and unrelated files. Restart it after a code update.
+Open the HTTPS URL printed by Tailscale Serve on another authorized tailnet device. `/` opens the live demo; `/browser/bench/decoder.html` and `/browser/bench/warp.html` are available for isolated GPU tests. Each browser needs WebGPU, WebCodecs and JSPI; it downloads its own models, and that browser's cache is scoped to the HTTPS origin. The isolation headers for threaded WASM are forwarded. The backend snapshot excludes `.git`, directory listings, ignored local models and unrelated files. Restart it after a code update. Each staged snapshot gives its JS modules and worker entrypoint build-specific filenames, so a new UI cannot accidentally import an older cached engine. HTML revalidates on reload; pinned model cache keys do not change with an app build. If an already-open tab reports a missing method after deployment, reopen the demo in a new tab rather than clearing site data. The `models` metrics line includes `app_build` for troubleshooting.
 
 For an optional numeric-IP entry point, run a **redirect-only** listener on the host's own Tailscale address (substitute the actual HTTPS URL):
 

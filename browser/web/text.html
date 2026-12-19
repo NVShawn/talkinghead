@@ -45,6 +45,7 @@ const engine = new Engine({onStatus:status,decoderPrecision:mixed?'mixed-fp16':'
 const switchMode=document.createElement('a'); switchMode.href=mixed?'text.html':'?precision=fp16';
 switchMode.textContent=mixed?'Use exact FP32':'Try experimental FP16';
 el('precision').append(mixed?'Experimental FP16 decoder requested (images may differ). ':'Exact neural renderer. ',switchMode);
+const hasBenchmark=typeof engine.benchmarkGPU==='function';
 const screen = el('screen');
 let selected, posterURL, clipURL, controller, loopMode, lastReport, modelsReady = false;
 const loops=new Map();
@@ -81,7 +82,7 @@ function clearClip() {
 }
 function controls(ready) {
   for(const id of ['speak','blink','idle','loop-off','loop-fps','speech-rate'])el(id).disabled=!ready;
-  el('photo').disabled=false;el('benchmark').disabled=!ready||mixed;el('forget-gpu').disabled=!ready||!engine.savedGPUChoices;
+  el('photo').disabled=false;el('benchmark').disabled=!ready||mixed||!hasBenchmark;el('forget-gpu').disabled=!ready||!engine.savedGPUChoices;
 }
 el('copy-gpu').onclick=async()=>{
   try{await navigator.clipboard.writeText(JSON.stringify(lastReport,null,2));status('Copied GPU benchmark result.');}
@@ -164,13 +165,14 @@ try {
     stats('voice',{name:'Puck · WAV-to-Piper pilot'});
   };
   await Promise.all([engine.init(),voiceReady()]);
-  if(mixed)el('gpu-report').textContent='Switch to exact mode to benchmark kernels.';
+  if(!hasBenchmark)el('gpu-report').textContent='This tab loaded an older engine. Open the latest demo link in a new tab; do not clear your model cache.';
+  else if(mixed)el('gpu-report').textContent='Switch to exact mode to benchmark kernels.';
   else if(engine.savedGPUChoices)el('gpu-report').textContent=`Saved selection: warp ${engine.savedGPUChoices.warp} · decoder ${engine.savedGPUChoices.decoder}.`;
   const avatar=engine.modelCache.stats, speech=voice.cacheStats;
   const hits=avatar.hits+speech.hits, fetched=avatar.fetched+speech.fetched, unsaved=avatar.notSaved+speech.notSaved;
   el('model-cache').textContent=`Model cache: ${hits} files (${((avatar.localBytes+speech.localBytes)/1e6).toFixed(1)} MB) loaded locally; ${fetched} fetched.`+
     (unsaved?` ${unsaved} could not be saved for next time.`:'');
-  stats('models',{gpu:engine.gpuInfo,load_ms:performance.now()-start,tts_threads:voice.threads,cache:{avatar,speech}});
+  stats('models',{app_build:document.querySelector('meta[name="demo-build"]')?.content || 'checkout',gpu:engine.gpuInfo,load_ms:performance.now()-start,tts_threads:voice.threads,cache:{avatar,speech}});
   const sample = selected || await fetch('../../examples/faces/face06.jpg').then(r=>{
     if (!r.ok) throw Error('Sample portrait unavailable'); return r.blob();
   });
