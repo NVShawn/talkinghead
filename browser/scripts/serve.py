@@ -5,6 +5,8 @@
   python3 browser/scripts/serve.py --redirect-to https://HOST:8443/ --port 8798
 """
 import argparse
+import json
+import re
 from contextlib import ExitStack
 from functools import partial
 from http.server import BaseHTTPRequestHandler, SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -50,17 +52,32 @@ class RedirectHandler(BaseHTTPRequestHandler):
     do_HEAD = do_GET
 
 
-def stage_demo(dest):
+def stage_demo(dest, voice_pilot=False):
     # A real, separate document root. Never proxy the source checkout (including
     # .git), ignored model experiments, a home directory or user uploads.
     web = ROOT / 'browser/web'
     modules = ('engine', 'gpu-compositor', 'live-five', 'live-rate', 'text-playback', 'piper-worker', 'model-cache',
-               'decoder-kernels', 'decoder-scratch', 'mixed-decoder', 'pose-atlas', 'tiled-warp', 'warp-kernels')
+               'decoder-kernels', 'decoder-scratch', 'mixed-decoder', 'pose-atlas', 'tiled-warp', 'warp-kernels', 'pilot-voice')
     assets = [web/'text.html', *(web/f'{name}.js' for name in modules), web/'py/web_avatar.py', web/'py/pkg/manifest.json',
               *(web/'py/pkg/ampixa_talkinghead'/f for f in FILES), web/'warp/head.onnx', web/'warp/tail.onnx',
               web/'warp/manifest.json', web/'decoder/manifest.json', web/'mixed/decoder-fp16.onnx',
               ROOT/'examples/faces/face06.jpg', ROOT/'examples/ATTRIBUTION.md',
               ROOT/'browser/bench/decoder.html', ROOT/'browser/bench/warp.html']
+    if voice_pilot:
+        # Explicitly opted-in generated examples only. Never expose reference.wav,
+        # teacher inputs, training directories, checkpoints, or all of models/.
+        src = web / 'voice-pilot/manifest.json'
+        if src.is_symlink() or not src.resolve().is_relative_to(ROOT):
+            raise ValueError('Invalid pilot manifest path')
+        m = json.loads(src.read_text())
+        if m.get('version') != 1 or m.get('character') != 'puck' or not re.fullmatch(r'[a-f0-9]{64}', m['revision']) or len(m['heldout']) != 3:
+            raise ValueError('Invalid Puck pilot manifest')
+        folder = src.parent / m['revision']
+        assets += [web/'voice-review.html', folder/'voice.onnx', folder/'voice.onnx.json',
+                   *(folder/f'{kind}-{i}.wav' for kind in ('base','teacher','student') for i in range(3))]
+        manifest = dest / src.relative_to(ROOT)
+        manifest.parent.mkdir(parents=True, exist_ok=True)
+        manifest.write_text(json.dumps({k:m[k] for k in ('version','character','revision','heldout')} | {'has_reference_audio':False}))
     for src in assets:
         if not src.resolve().is_relative_to(ROOT) or src.is_symlink():
             raise ValueError(f'Refusing to stage external asset: {src.name}')
@@ -76,7 +93,10 @@ if __name__ == '__main__':
     modes.add_argument('--demo-only', action='store_true', help='serve a minimal snapshot, no directory listings')
     modes.add_argument('--redirect-to', help='redirect every HTTP request to this fixed HTTPS demo URL')
     ap.add_argument('--redirect-bind', default='127.0.0.1', help='bind a redirect-only listener to a local Tailscale IPv4 address')
+    ap.add_argument('--voice-pilot', action='store_true', help='include the installed Puck model and generated listening examples in a demo-only snapshot')
     args = ap.parse_args()
+    if args.voice_pilot and not args.demo_only:
+        ap.error('--voice-pilot requires --demo-only')
     if args.redirect_bind != '127.0.0.1' and (not args.redirect_to or ip_address(args.redirect_bind) not in ip_network('100.64.0.0/10')):
         ap.error('only the redirect-only listener may bind a Tailscale IPv4 address')
     with ExitStack() as stack:
@@ -88,7 +108,7 @@ if __name__ == '__main__':
             root = ROOT
             if args.demo_only:
                 root = Path(stack.enter_context(TemporaryDirectory(prefix='talkinghead-demo-')))
-                stage_demo(root)
+                stage_demo(root, args.voice_pilot)
             handler = partial(DemoHandler if args.demo_only else IsolatedHandler, directory=str(root))
         server = stack.enter_context(ThreadingHTTPServer((args.redirect_bind, args.port), handler))
         server.destination = args.redirect_to

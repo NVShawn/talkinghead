@@ -13,8 +13,10 @@ function mockWorkers(t,reply){
   return workers;
 }
 test('retries a blocked thread pool using a fresh single-thread worker',async t=>{
-  const workers=mockWorkers(t,({maxThreads})=>maxThreads===1?{result:{sampleRate:22050,threads:1}}:{error:'blocked nested worker',retrySingleThread:true});
-  const voice=new LocalVoice();await voice.init();
+  const seen=[],url='https://example.test/revision/voice.onnx';
+  const workers=mockWorkers(t,({maxThreads,modelURL})=>{seen.push(modelURL);return maxThreads===1?{result:{sampleRate:22050,threads:1}}:{error:'blocked nested worker',retrySingleThread:true};});
+  const voice=new LocalVoice();await voice.init({modelURL:url});
+  assert.deepEqual(seen,[url,url]);
   assert.equal(workers.length,2);assert.ok(workers[0].closed);
   assert.equal(voice.threads,1);assert.equal(voice.sampleRate,22050);
   voice.close();assert.ok(workers[1].closed);

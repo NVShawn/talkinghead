@@ -16,22 +16,22 @@ export class LocalVoice {
     };
     worker.onerror = e => { if(this.worker===worker)this.close(Error(e.message || 'Could not load the local voice worker.')); };
   }
-  #call(op,text,maxThreads) {
+  #call(op,text,maxThreads,modelURL) {
     if (!this.worker) return Promise.reject(Error('Local voice worker is closed.'));
     const id = ++this.id;
     return new Promise((resolve,reject) => {
       this.pending.set(id,{resolve,reject});
-      this.worker.postMessage({id,op,text,maxThreads});
+      this.worker.postMessage({id,op,text,maxThreads,modelURL});
     });
   }
-  async init({maxThreads=4}={}) {
+  async init({maxThreads=4,modelURL}={}) {
     if (!Number.isInteger(maxThreads) || maxThreads<1 || maxThreads>4) throw RangeError('maxThreads must be 1–4');
     let result;
-    try { result=await this.#call('init',undefined,maxThreads); }
+    try { result=await this.#call('init',undefined,maxThreads,modelURL); }
     catch(e){
       if (!e.retrySingleThread || maxThreads===1) throw e;
       console.warn('Threaded Piper unavailable; retrying in a fresh single-thread worker.',e);
-      this.close();this.#open();result=await this.#call('init',undefined,1);
+      this.close();this.#open();result=await this.#call('init',undefined,1,modelURL);
       // Count downloads on the original worker too, not just its replacement's hits.
       if(result.cache && e.cacheStats) for(const key of Object.keys(result.cache)) result.cache[key]+=e.cacheStats[key];
     }

@@ -74,6 +74,10 @@ diff neural.frames text.frames
 
 Before the tiled-warp optimization, on the 10-core GPU M4 in Chrome 159, the matched “Good morning.” trial had **19/19 identical decoded frame checksums**. Two offline UI trials rendered 19 and 36 neural frames at **564–570 ms/frame** including muxing (about 1.8 generated FPS). These are fidelity results, **not** a pass on the 24 FPS generation target.
 
+### Pilot: build a character voice from a reference WAV
+
+The [WAV-to-Piper pilot](../experiments/piper-pilot/README.md) used Persona's synthetic Puck reference to condition Chatterbox, generated a labeled corpus, and fine-tuned a single-speaker Piper voice. The resulting ONNX + JSON runs in the same cached WASM worker; no teacher service or Kokoro preset is needed at playback. The authoring recipe, held-out lines, browser trial and measured results are in `experiments/piper-pilot/`. With an installed pilot package, open `/browser/web/voice-review.html` for listening comparisons or `/browser/web/text.html?live=auto&voice=puck-pilot` for the portrait. The default voice is still LJSpeech. Weights, reference audio and training data are not in the repo.
+
 ### Silent blink and idle loops
 
 Both the adaptive live page and the 25 FPS export page have **Blink**, **Idle**, and a **25 / 50 FPS** loop-rate selector. Blink holds the head and mouth still; idle adds gentle head drift. Build one four-second silent video on first selection, then replay it with the browser's native looping video player (no inference per playback frame). Selecting speech interrupts the loop; the selected loop resumes after speech playback. **Stop** cancels a build; **Stop loop** turns off standby animation. The in-tab cache is per portrait, mode and rate; changing portrait revokes the old videos. No portrait or generated clip is uploaded or persisted in model storage.

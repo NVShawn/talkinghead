@@ -1,0 +1,182 @@
+{
+  "reference_sha256": "89bb8d00a8500676e0e335e0797f0c2b6777ac6166a322af3b7af39b35445b34",
+  "teacher": "ResembleAI/chatterbox-turbo@749d1c1a46eb10492095d68fbcf55691ccf137cd",
+  "base_checkpoint_sha256": "c26bd0d6a83e397f7db8a5e20cffd2c13389c362cc40b7d5e2dea21b65b6d1dc",
+  "student_onnx_sha256": "20a27e2ebe4094bb9f7e2a3bdc7250c1966dd1b3f660700cd5bb117576253a26",
+  "student_onnx_bytes": 63516050,
+  "train_lines": 64,
+  "train_audio_s": 192.08,
+  "heldout_lines": 3,
+  "heldout_teacher_audio_s": 9.6,
+  "epochs": 48,
+  "batch_size": 8,
+  "minibatches": 384,
+  "speaker_encoder": "Chatterbox Turbo ve.safetensors (teacher-related, not independent)",
+  "speaker": {
+    "rows": [
+      {
+        "index": 0,
+        "teacher_to_reference": 0.9115934371948242,
+        "base_to_reference": 0.6897112131118774,
+        "base_to_teacher": 0.7055253982543945,
+        "student_to_reference": 0.9072988033294678,
+        "student_to_teacher": 0.9230859875679016
+      },
+      {
+        "index": 1,
+        "teacher_to_reference": 0.9004461765289307,
+        "base_to_reference": 0.6824663877487183,
+        "base_to_teacher": 0.6449930667877197,
+        "student_to_reference": 0.8817256689071655,
+        "student_to_teacher": 0.9119359254837036
+      },
+      {
+        "index": 2,
+        "teacher_to_reference": 0.9153624773025513,
+        "base_to_reference": 0.7303305268287659,
+        "base_to_teacher": 0.6933013796806335,
+        "student_to_reference": 0.9099594950675964,
+        "student_to_teacher": 0.921029806137085
+      }
+    ],
+    "mean": {
+      "teacher_to_reference": 0.909134030342102,
+      "base_to_reference": 0.7008360425631205,
+      "base_to_teacher": 0.6812732815742493,
+      "student_to_reference": 0.8996613224347433,
+      "student_to_teacher": 0.9186839063962301
+    }
+  },
+  "asr_model": "Systran/faster-whisper-small@536b0662742c02347bc0e980a01041f333bce120; CPU int8, English, beam 5",
+  "asr": {
+    "rows": [
+      {
+        "index": 0,
+        "label": "teacher",
+        "target": "Good morning. Shall we try that curious experiment together?",
+        "asr": "Good morning. Shall we try that curious experiment together?",
+        "words": 9,
+        "edits": 0
+      },
+      {
+        "index": 0,
+        "label": "base",
+        "target": "Good morning. Shall we try that curious experiment together?",
+        "asr": "Good morning, shall we try that curious experiment together?",
+        "words": 9,
+        "edits": 0
+      },
+      {
+        "index": 0,
+        "label": "student",
+        "target": "Good morning. Shall we try that curious experiment together?",
+        "asr": "Good morning, shall we try that curious experiment together?",
+        "words": 9,
+        "edits": 0
+      },
+      {
+        "index": 1,
+        "label": "teacher",
+        "target": "Six purple teacups balanced on a silver tray.",
+        "asr": "6 purple tea cups balanced on a silver tray.",
+        "words": 8,
+        "edits": 3
+      },
+      {
+        "index": 1,
+        "label": "base",
+        "target": "Six purple teacups balanced on a silver tray.",
+        "asr": "six purple teacups balanced on a silver tray.",
+        "words": 8,
+        "edits": 0
+      },
+      {
+        "index": 1,
+        "label": "student",
+        "target": "Six purple teacups balanced on a silver tray.",
+        "asr": "6 purple teacups balanced on a silver tray.",
+        "words": 8,
+        "edits": 1
+      },
+      {
+        "index": 2,
+        "label": "teacher",
+        "target": "Was that really your idea, or did the moon whisper it to you?",
+        "asr": "Was that really your idea, or did the moon whisper it to you?",
+        "words": 13,
+        "edits": 0
+      },
+      {
+        "index": 2,
+        "label": "base",
+        "target": "Was that really your idea, or did the moon whisper it to you?",
+        "asr": "was that really your idea, or did the moon whisper it to you?",
+        "words": 13,
+        "edits": 0
+      },
+      {
+        "index": 2,
+        "label": "student",
+        "target": "Was that really your idea, or did the moon whisper it to you?",
+        "asr": "was that really your idea, or did the moon whisper it to you?",
+        "words": 13,
+        "edits": 0
+      }
+    ],
+    "wer": {
+      "teacher": 0.1,
+      "base": 0,
+      "student": 0.03333333333333333
+    }
+  },
+  "browser": [
+    {
+      "name": "base-0",
+      "text": "Good morning. Shall we try that curious experiment together?",
+      "sample_rate": 22050,
+      "threads": 4,
+      "audio_s": 4.342131519274377,
+      "ms": 341.1550000011921
+    },
+    {
+      "name": "base-1",
+      "text": "Six purple teacups balanced on a silver tray.",
+      "sample_rate": 22050,
+      "threads": 4,
+      "audio_s": 3.3668934240362813,
+      "ms": 178.50500002503395
+    },
+    {
+      "name": "base-2",
+      "text": "Was that really your idea, or did the moon whisper it to you?",
+      "sample_rate": 22050,
+      "threads": 4,
+      "audio_s": 4.516281179138322,
+      "ms": 163.88499999046326
+    },
+    {
+      "name": "student-0",
+      "text": "Good morning. Shall we try that curious experiment together?",
+      "sample_rate": 22050,
+      "threads": 4,
+      "audio_s": 3.355283446712018,
+      "ms": 179.82000002264977
+    },
+    {
+      "name": "student-1",
+      "text": "Six purple teacups balanced on a silver tray.",
+      "sample_rate": 22050,
+      "threads": 4,
+      "audio_s": 2.914104308390023,
+      "ms": 113.51000002026558
+    },
+    {
+      "name": "student-2",
+      "text": "Was that really your idea, or did the moon whisper it to you?",
+      "sample_rate": 22050,
+      "threads": 4,
+      "audio_s": 2.9257142857142857,
+      "ms": 114.4699999988079
+    }
+  ]
+}

@@ -1,0 +1,27 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Puck · WAV-to-Piper listening test</title>
+<style>body{font:1rem system-ui;max-width:60rem;margin:1.5rem auto;padding:0 1rem}audio{max-width:100%;display:block}section{border-top:1px solid #999;padding:.5rem 0}.row{display:flex;gap:1rem;flex-wrap:wrap}label{display:block}textarea{width:100%;box-sizing:border-box}</style>
+<h1>Puck: WAV-to-Piper listening test</h1>
+<p>One authorized reference recording, no Kokoro preset. The teacher generated 64 training lines from the WAV. None of the three lines below were in training. Compare the speaker, not just the words.</p>
+<div id="reference"></div><div id="clips"></div>
+<h2>Try a new sentence</h2><textarea id="words" rows="2" maxlength="300">Is the little green door still open?</textarea>
+<button id="say" disabled>Synthesize in this browser</button> <a href="text.html?live=auto&amp;voice=puck-pilot">Try with the talking portrait</a>
+<p id="status" role="status">Reading pilot manifest…</p><audio id="output" controls></audio>
+<script type="module">
+import {LocalVoice,wave} from './text-playback.js';import {loadPilotVoice} from './pilot-voice.js';
+const el=id=>document.getElementById(id),voice=new LocalVoice();let model,loaded=false,url;
+function player(parent,label,path){const l=document.createElement('label'),a=document.createElement('audio');l.textContent=label;a.controls=true;a.preload='none';a.src=new URL(path,model.assets);l.append(a);parent.append(l);}
+try{model=await loadPilotVoice();if(model.hasReference)player(el('reference'),'Original character reference','reference.wav');
+  else el('reference').textContent='The source WAV stays in the local authoring package; only generated examples are served here.';
+  model.heldout.forEach((text,i)=>{const s=document.createElement('section'),p=document.createElement('p'),row=document.createElement('div');p.textContent=text;row.className='row';s.append(p,row);el('clips').append(s);
+    for(const [key,label] of [['teacher','Chatterbox teacher'],['base','Piper before training'],['student','Piper after training']])player(row,label,`${key}-${i}.wav`);
+  });el('say').disabled=false;el('status').textContent='Ready. First synthesis downloads and caches the pilot model.';
+}catch(e){el('status').textContent=e.message;voice.close();}
+el('say').onclick=async()=>{el('say').disabled=true;try{
+  if(!loaded){el('status').textContent='Loading pilot voice…';await voice.init({modelURL:model.modelURL});loaded=true;}
+  const start=performance.now(),pcm=await voice.synthesize(el('words').value.trim());
+  if(url)URL.revokeObjectURL(url);url=URL.createObjectURL(wave(pcm,voice.sampleRate));el('output').src=url;
+  el('status').textContent=`${(pcm.length/voice.sampleRate).toFixed(2)} seconds synthesized locally in ${((performance.now()-start)/1000).toFixed(2)} seconds.`;
+  await el('output').play().catch(()=>{});
+}catch(e){el('status').textContent=e.message;}finally{el('say').disabled=false;}};
+</script></html>

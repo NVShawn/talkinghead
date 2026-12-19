@@ -126,7 +126,13 @@ el('speak').onclick = async () => {
 };
 try {
   const start = performance.now();
-  await Promise.all([engine.init(),voice.init()]);
+  const voiceReady=async()=>{
+    if(query.get('voice')!=='puck-pilot')return voice.init();
+    const {loadPilotVoice}=await import('./pilot-voice.js');
+    const {modelURL}=await loadPilotVoice();await voice.init({modelURL});
+    stats('voice',{name:'Puck · WAV-to-Piper pilot'});
+  };
+  await Promise.all([engine.init(),voiceReady()]);
   const avatar=engine.modelCache.stats, speech=voice.cacheStats;
   const hits=avatar.hits+speech.hits, fetched=avatar.fetched+speech.fetched, unsaved=avatar.notSaved+speech.notSaved;
   el('model-cache').textContent=`Model cache: ${hits} files (${((avatar.localBytes+speech.localBytes)/1e6).toFixed(1)} MB) loaded locally; ${fetched} fetched.`+

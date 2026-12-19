@@ -10,6 +10,8 @@ weights/
 # browser build: generated or downloaded
 browser/web/py/pkg/
 browser/web/models/
+# Locally authored voice models and listening-test audio are not code artifacts.
+browser/web/voice-pilot/
 browser/bench/node_modules/
 browser/bench/package-lock.json
 browser/bench/refs/

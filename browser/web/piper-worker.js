@@ -28,15 +28,22 @@ async function synthesize(text) {
   try { return output.data.slice(); } finally { output.dispose(); }
 }
 
-self.onmessage = async ({data:{id, op, text, maxThreads}}) => {
+self.onmessage = async ({data:{id, op, text, maxThreads, modelURL}}) => {
   let retrySingleThread = false;
   try {
     if (op === 'init') {
       const threads = self.crossOriginIsolated && typeof SharedArrayBuffer !== 'undefined'
         ? Math.max(1,Math.min(4, maxThreads ?? 4, navigator.hardwareConcurrency || 1)) : 1;
       ort.env.wasm.numThreads = threads;
-      const [meta, bytes] = await Promise.all([cache.bytes(BASE+'.json'),cache.bytes(BASE)]);
+      let base=BASE;
+      if(modelURL!==undefined){
+        const u=new URL(modelURL);
+        if(u.origin!==self.location.origin || !['https:','http:'].includes(u.protocol) || u.search || u.hash || u.username || u.password || !u.pathname.endsWith('.onnx')) throw Error('Expected a same-origin Piper ONNX asset');
+        base=u.href;
+      }
+      const [meta, bytes] = await Promise.all([cache.bytes(base+'.json'),cache.bytes(base)]);
       config = JSON.parse(new TextDecoder().decode(meta));
+      if(config.num_speakers!==1 || config.phoneme_type!=='espeak' || !config.espeak?.voice?.startsWith('en') || !(config.audio?.sample_rate>0)) throw Error('Expected a single-speaker English eSpeak Piper voice');
       retrySingleThread = threads > 1; // e.g. CSP forbids nested WASM workers
       session = await ort.InferenceSession.create(bytes, {executionProviders:['wasm']});
       self.postMessage({id, result:{sampleRate:config.audio.sample_rate,threads:ort.env.wasm.numThreads,cache:cache.stats}});
