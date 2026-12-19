@@ -1,14 +1,15 @@
 <!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Local talking portrait</title><link rel="icon" href="data:,">
-<style>body{font:1rem system-ui;max-width:48rem;margin:1.5rem auto;padding:0 1rem}video{display:block;max-height:45vh;max-width:100%;margin:1rem 0;background:#eee}textarea{width:100%;box-sizing:border-box}button,input{margin:.5rem 0}pre{white-space:pre-wrap}</style>
+<style>body{font:1rem system-ui;max-width:48rem;margin:1.5rem auto;padding:0 1rem}[hidden]{display:none!important}video,canvas{display:block;max-height:45vh;max-width:100%;margin:1rem 0;background:#eee}textarea{width:100%;box-sizing:border-box}button,input{margin:.5rem 0}pre{white-space:pre-wrap}</style>
 <h1>Local talking portrait</h1>
-<p>Models download on first use. After setup, the photo, text, voice and animation stay in this browser. Every frame is rendered with the full neural model before playback; generating the clip may take considerably longer than playing it.</p>
-<p id="precision"></p>
+<p id="intro">Models download on first use. After setup, the photo, text, voice and animation stay in this browser. Every frame is rendered with the full neural model before playback; generating the clip may take considerably longer than playing it.</p>
+<p id="precision"></p><p><a id="live-link" href="?live=5">Try live 5 FPS playback</a></p>
 <label>Portrait (optional; starts with the example) <input id="photo" type="file" accept="image/*"></label>
 <video id="screen" controls playsinline aria-label="Full-neural portrait video"></video>
+<canvas id="live-screen" hidden aria-label="Live 5 FPS full-neural portrait"></canvas>
 <label for="words">English text (up to 300 characters)</label>
 <textarea id="words" rows="3" maxlength="300">Hello! This voice and face are both generated right here in your browser.</textarea>
-<button id="speak" disabled>Render and play</button>
+<button id="speak" disabled>Render and play</button> <button id="stop" hidden>Stop</button>
 <div id="status" role="status">Loading browser modules…</div><pre id="metrics"></pre>
 <script>addEventListener('error',e=>{document.querySelector('#status').textContent='Error: '+(e.message||'Could not load a required asset.');},true)</script>
 <script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/ort.webgpu.min.js"></script>
@@ -18,13 +19,23 @@ import {LocalVoice,renderText} from './text-playback.js';
 const el = id => document.getElementById(id);
 const status = s => el('status').textContent = s;
 const stats = (key,data) => { el('metrics').textContent += `${key} ${JSON.stringify(data)}\n`; };
-const mixed = new URLSearchParams(location.search).get('precision') === 'fp16';
+const query=new URLSearchParams(location.search), live=query.get('live')==='5';
+const mixed = !live && query.get('precision') === 'fp16';
+let playLive5;
+if(live){
+  ({playLive5}=await import('./live-five.js'));
+  document.title='Live 5 FPS — Local talking portrait';document.querySelector('h1').textContent=document.title;
+  el('intro').textContent='Live 5 FPS: voice and motion are prepared locally, then new full-neural frames are drawn while speech plays. Keep this tab visible.';
+  el('screen').hidden=true;el('live-screen').hidden=false;el('speak').textContent='Start live 5 FPS';
+  el('live-link').href='text.html';el('live-link').textContent='Switch to 25 FPS video export';
+}
 const engine = new Engine({onStatus:status,decoderPrecision:mixed?'mixed-fp16':'fp32'}), voice = new LocalVoice();
 const switchMode=document.createElement('a'); switchMode.href=mixed?'text.html':'?precision=fp16';
 switchMode.textContent=mixed?'Use exact FP32':'Try experimental FP16';
 el('precision').append(mixed?'Experimental FP16 decoder requested (images may differ). ':'Exact neural renderer. ',switchMode);
 const screen = el('screen');
-let selected, posterURL, clipURL, modelsReady = false;
+let selected, posterURL, clipURL, controller, modelsReady = false;
+el('stop').onclick=()=>controller?.abort();
 function clearClip() {
   screen.pause(); screen.removeAttribute('src'); screen.load();
   if (clipURL) URL.revokeObjectURL(clipURL);
@@ -40,6 +51,8 @@ async function portrait(file) {
     if (posterURL) URL.revokeObjectURL(posterURL);
     screen.poster = posterURL = URL.createObjectURL(file);
     screen.width = engine.photo.width; screen.height = engine.photo.height;
+    if(live){const c=el('live-screen');c.width=screen.width;c.height=screen.height;
+      c.getContext('bitmaprenderer').transferFromImageBitmap(await createImageBitmap(file,{resizeWidth:c.width,resizeHeight:c.height}));}
     stats('portrait',{register_ms:performance.now()-start});
     status('Ready'); controls(true);
   } catch (e) { status('Error: '+e.message); controls(false); }
@@ -55,6 +68,17 @@ el('speak').onclick = async () => {
   try {
     screen.pause();
     status('Synthesizing locally…');
+    if(live){
+      const ctx=new AudioContext();
+      controller=new AbortController();el('stop').hidden=false;
+      try {
+        const result=await playLive5(engine,voice,text,el('live-screen'),ctx,controller.signal,s=>
+          status(`Live · frame ${s.slot+1}/${s.planned} · ${s.cadence?s.cadence.toFixed(1)+' FPS':'starting'}`));
+        stats('live',result);
+        status(`Ready — presented ${result.presented}/${result.planned} frames (${result.cadence_fps.toFixed(1)} FPS).`);
+      } finally {await ctx.close();el('stop').hidden=true;controller=null;}
+      return;
+    }
     const {clip,stats:timings} = await renderText(engine,voice,text);
     clearClip(); screen.src = clipURL = URL.createObjectURL(clip);
     stats('render',timings);
@@ -64,7 +88,7 @@ el('speak').onclick = async () => {
       if (e.name !== 'NotAllowedError') throw e;
       status('Ready — press Play on the video.');
     }
-  } catch (e) { status('Error: '+e.message); } finally { controls(true); }
+  } catch (e) { status(e.name==='AbortError'?'Ready — stopped.':'Error: '+e.message); } finally { controls(true); }
 };
 try {
   const start = performance.now();

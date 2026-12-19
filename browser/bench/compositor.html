@@ -41,9 +41,10 @@ try {
       }
       if(Math.abs(expected-pixels[j])>2) throw Error(`count=${count} at ${x},${y},${c}: ${pixels[j]} vs ${expected}`);
     }
-    if (poses) {
-      const screen=new OffscreenCanvas(W,H);
-      comp.presentAtlas(poses,0,screen.getContext('bitmaprenderer'));
+    {
+      const screen=new OffscreenCanvas(W,H), target=screen.getContext('bitmaprenderer');
+      if(poses) comp.presentAtlas(poses,0,target);
+      else target.transferFromImageBitmap(comp.neuralBitmap({gpuBuffer:buf}));
       const shown=new VideoFrame(screen,{timestamp:0}), actual=new Uint8Array(pixels.length);
       await shown.copyTo(actual,{format:'RGBA'}); shown.close();
       if (actual.some((v,i)=>Math.abs(v-pixels[i])>1)) throw Error('Live canvas differs from encoded frame input');

@@ -101,7 +101,8 @@ export async function createCompositor(device, rgba, W, H, maps, count) {
       const bg = device.createBindGroup({layout:packer.getBindGroupLayout(0),entries:[{binding:0,resource:view},{binding:3,resource:{buffer:img.gpuBuffer}}]});
       const cmd = device.createCommandEncoder(), pass = cmd.beginComputePass();
       pass.setPipeline(packer); pass.setBindGroup(0,bg); pass.dispatchWorkgroups(Math.ceil(PADDED/8),Math.ceil(PADDED/8)); pass.end(); device.queue.submit([cmd.finish()]);
-    }, neuralFrame(img,init) { return draw(bind({buffer:img.gpuBuffer}),init); }, atlasFrame: atlasDraw, presentAtlas(poses,i,target) {
+    }, neuralFrame(img,init) { return draw(bind({buffer:img.gpuBuffer}),init); },
+    neuralBitmap(img) { draw(bind({buffer:img.gpuBuffer})); return canvas.transferToImageBitmap(); }, atlasFrame: atlasDraw, presentAtlas(poses,i,target) {
       atlasDraw(poses,i);
       target.transferFromImageBitmap(canvas.transferToImageBitmap());
     }};

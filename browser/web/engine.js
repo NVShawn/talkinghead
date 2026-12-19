@@ -298,6 +298,24 @@ export class Engine {
     return blob;
   }
 
+  // Live 5 Hz output samples the unchanged 25 Hz motion plan at 0,5,10,… .
+  // Each requested image is a fresh warp + decoder evaluation, never an atlas pose.
+  async prepareLive5(audioFile, {signal} = {}) {
+    if (!this.avatar) throw Error('Register a portrait first.');
+    const {original,mono16k} = await this.decodeAudio(audioFile);
+    signal?.throwIfAborted();
+    const plan = await this.#motionPlan(mono16k);
+    signal?.throwIfAborted();
+    const comp = await this.#buildCompositor(plan), device = ort.env.webgpu.device;
+    const slots = Math.min(Math.ceil(original.duration*5),Math.ceil(plan.n/5));
+    return {audio:original, slots, close:()=>comp.close(), render:async slot=>{
+      if (!Number.isInteger(slot) || slot<0 || slot>=slots) throw RangeError('Invalid live pose index');
+      const bitmap=await this.#withImage(plan,slot*5,img=>comp.neuralBitmap(img));
+      try { await device.queue.onSubmittedWorkDone(); return bitmap; }
+      catch(e) { bitmap.close(); throw e; }
+    }};
+  }
+
   async #motionPlan(mono16k, {emotion = null, headMotion = 1, seed = 1} = {}) {
     if (!this.avatar) throw Error('Register a portrait first.');
     this.status('planning the motion');
