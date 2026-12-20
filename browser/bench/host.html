@@ -26,6 +26,8 @@ async function motionTrial(){
   const engine=new Engine();await engine.init();
   const fetchBlob=async path=>{const r=await fetch('../../examples/'+path);if(!r.ok)throw Error(`Missing ${path}`);return r.blob();};
   await engine.register(await fetchBlob('faces/face06.jpg'));
+  // Planning must not enter Pyodide's synchronous WASM stack-suspension bridge.
+  engine.py.runPython(`import web_avatar\ndef reject_sync(*args):\n    raise AssertionError('motion planning used run_sync')\nweb_avatar.run_sync = reject_sync`);
   const file=await fetchBlob('audio/english_female_1.wav');
   // Legacy path: same 48 kHz decoder, but it opened an actual output-device context.
   const reference=async()=>{
@@ -52,7 +54,7 @@ async function motionTrial(){
       const runs={};
       for(const stride of i%2?[5,1]:[1,5]){
         stitchCalls=netMs=0;const start=performance.now();
-        const p=await engine.avatar.plan.callPromisingKwargs({wav,seed:i+1,head_motion:i%2?.8:1,gestures,frame_stride:stride});
+        const p=await engine.avatar.plan.callKwargs({wav,seed:i+1,head_motion:i%2?.8:1,gestures,frame_stride:stride});
         const elapsed=performance.now()-start;runs[stride]=p;
         if(stitchCalls!==p.n)throw Error(`Unexpected stitch count ${stitchCalls}/${p.n}`);
         if(i){times[stride].push(elapsed);outsideNet[stride].push(elapsed-netMs);}

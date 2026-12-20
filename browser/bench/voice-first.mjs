@@ -22,5 +22,5 @@ try {
   const metrics=await page.locator('#metrics').innerText();console.log(metrics);
   assert.equal(avatarLoads,1);assert.match(metrics,/live \{[^\n]*"presented":[1-9]/);
   await page.locator('#again').click();await page.waitForFunction(()=>!document.querySelector('#speak').disabled);
-  assert.equal(await page.locator('#metrics').innerText(),'');
+  assert.match((await page.locator('#metrics').innerText()).trim(),/^app \{[^\n]*"planner":"async"\}$/);
 } finally {await browser.close();}

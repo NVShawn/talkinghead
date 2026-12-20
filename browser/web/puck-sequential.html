@@ -11,6 +11,7 @@ import {loadPilotVoice} from './pilot-voice.js';
 const el=id=>document.getElementById(id),status=s=>el('status').textContent=s;
 const stats=(key,data)=>el('metrics').textContent+=key+' '+JSON.stringify(data)+'\n';
 el('again').onclick=()=>location.reload();
+stats('app',{build:document.querySelector('meta[name="demo-build"]')?.content||'checkout',planner:'async'});
 status('Ready — enter a sentence.');el('speak').disabled=false;
 el('speak').onclick=async()=>{
   const sentence=el('words').value.trim();if(!sentence){status('Enter a sentence first.');return;}

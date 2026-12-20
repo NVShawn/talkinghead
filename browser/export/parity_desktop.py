@@ -6,6 +6,7 @@ web_avatar runs with its networks on onnxruntime-CPU (web/models) instead of onn
 Python package instead of the JS one; the package's motion noise is recorded and injected so both sides sample the
 same motion. Prints max abs differences of: crop landmarks, source keypoints, audio features, motion, per-frame kp.
 """
+import asyncio
 import math
 import sys
 import types
@@ -45,7 +46,10 @@ def net(name, **feeds):
 def main():
     face = sys.argv[1] if len(sys.argv) > 1 else str(PKG / "examples/faces/face06.jpg")
     audio = sys.argv[2] if len(sys.argv) > 2 else str(PKG / "examples/audio/english_female_1.wav")
-    W.net = net
+    async def async_net(name, **feeds):
+        return net(name, **feeds)
+
+    W.net, W.async_net = net, async_net
     real = FaceLandmarks()
     W.JSFaceLandmarks.mesh = lambda self, img: real.mesh(img)
     W.run_sync = lambda x: x
@@ -76,9 +80,9 @@ def main():
     import cv2
     img = cv2.cvtColor(cv2.imread(face), cv2.COLOR_BGR2RGB)
     wa = W.WebAvatar(img, pa.kw)
-    w_feat = wa._audio_features(wav, n)
+    w_feat = asyncio.run(wa._audio_features(wav, n))
     rng = np.random.default_rng(1)
-    w_motion = wa._motion_seq(w_feat, W._emotion(None, pa.kw["emo"]), rng, noise)
+    w_motion = asyncio.run(wa._motion_seq(w_feat, W._emotion(None, pa.kw["emo"]), rng, noise))
     d = lambda a, b: float(np.abs(np.asarray(a, np.float64) - np.asarray(b, np.float64)).max())
     pk, wk = pa.info["x_s_info_lst"][0], wa.info["x_s_info_lst"][0]
     print("M_c2o           ", d(pa.info["M_c2o_lst"][0], wa.info["M_c2o_lst"][0]))
@@ -91,7 +95,7 @@ def main():
     print("exp over time   ", "pkg std", float(ex_p.std(0).mean()), "web std", float(ex_w.std(0).mean()), "same object", p_motion[5]["exp"] is w_motion[5]["exp"],
           "raw diff", float(np.abs(ex_p - ex_w).max()), "lmdm calls (noise draws)", len(noise))
     print("audio16k        ", "samples", len(wav), "rms", float(np.sqrt(np.mean(wav.astype(np.float64) ** 2))))
-    plan = wa.plan(wav, seed=1, noise=noise)
+    plan = asyncio.run(wa.plan(wav, seed=1, noise=noise))
     kd = np.asarray(plan["kp_d"]).reshape(-1, 63)
     print("kp_d            ", "mean temporal std", float(kd.std(0).mean()), "kp_d[0..5]", np.round(kd[0, :6], 4))
     print("motion per key  ", {k: round(max(d(a[k], b[k]) for a, b in zip(p_motion, w_motion)), 5) for k in keys})

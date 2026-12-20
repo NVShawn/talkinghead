@@ -2,7 +2,7 @@
 
 Mirrors ampixa_talkinghead/avatar.py for a single photo, using the package's own ops/, detector.py, gestures.py and
 _compositor.PutBack unchanged (copied into the Pyodide filesystem by web/app.js). What differs from avatar.py:
-  - networks run in onnxruntime-web; Python calls them through `net()` (JS, awaited with pyodide.ffi.run_sync);
+  - networks run in onnxruntime-web; Python awaits JS promises directly for motion planning (custom photo registration still uses run_sync);
   - MediaPipe runs as the JS face landmarker (same face_landmarker.task model); detector.FaceLandmarks.crop_landmarks
     is reused as is, only mesh() calls JS;
   - the per-frame render (warp + decoder + paste-back + encode) runs in JS; Python returns the per-frame keypoints
@@ -69,15 +69,25 @@ FPS, SR, HOP25 = 25, 16000, 640  # as avatar.py / nets/hubert_student.py
 T_MAX = 999
 
 
-def net(name, **feeds):
-    """Run web/models/<name>.onnx in onnxruntime-web (JS thNet) and return its outputs as numpy arrays."""
+def _request(name, feeds):
     js_feeds = {k: {"data": to_js(np.ascontiguousarray(v).ravel()), "shape": list(v.shape)} for k, v in feeds.items()}
-    res = run_sync(js.thNet(name, to_js(js_feeds, dict_converter=js.Object.fromEntries)))
+    return js.thNet(name, to_js(js_feeds, dict_converter=js.Object.fromEntries))
+
+
+def _outputs(res):
     out = {}
     for k in res.object_keys():
         t = getattr(res, k)
         out[k] = np.asarray(t.data.to_py()).reshape(tuple(t.shape.to_py()))
     return out
+
+
+def net(name, **feeds):
+    return _outputs(run_sync(_request(name, feeds)))
+
+
+async def async_net(name, **feeds):
+    return _outputs(await _request(name, feeds))
 
 
 def array(buf, dtype, shape):
@@ -131,10 +141,11 @@ class _OneStepMotion:
     def setup(self, sampling_timesteps):
         pass
 
-    def __call__(self, kp_cond, aud_cond, sampling_timesteps):
+    async def __call__(self, kp_cond, aud_cond, sampling_timesteps):
         x_T = self.noise.pop(0) if self.noise else self.rng.standard_normal((1, self.seq_frames, 265), dtype=np.float32)
-        return net("lmdm", x=np.asarray(x_T, np.float32), kp_cond=np.asarray(kp_cond, np.float32),
-                   aud_cond=np.asarray(aud_cond, np.float32), t=np.full((1,), T_MAX, np.int64))["motion"]
+        pred = await async_net("lmdm", x=np.asarray(x_T, np.float32), kp_cond=np.asarray(kp_cond, np.float32),
+                               aud_cond=np.asarray(aud_cond, np.float32), t=np.full((1,), T_MAX, np.int64))
+        return pred["motion"]
 
 
 def _emotion(e, default):
@@ -251,16 +262,16 @@ class WebAvatar:
                       'neutral': to_js(np.all(s == d, axis=1).astype(np.uint8))},
                      dict_converter=js.Object.fromEntries)
 
-    def _audio_features(self, wav, n):
+    async def _audio_features(self, wav, n):
         y = np.pad(wav, (0, max(0, n * HOP25 + 400 - len(wav)))).astype(np.float32)
-        h = net("hubert_body", wav=y[None])["h50"]
+        h = (await async_net("hubert_body", wav=y[None]))["h50"]
         t50 = 2 * n
         if h.shape[1] < t50:  # F.pad(..., mode="replicate") along time
             h = np.concatenate([h, np.repeat(h[:, -1:], t50 - h.shape[1], axis=1)], axis=1)
         h = h[:, :t50].reshape(h.shape[0], n, 2, -1).mean(2)
-        return net("hubert_out", h25=h.astype(np.float32))["feat"][0]
+        return (await async_net("hubert_out", h25=h.astype(np.float32)))["feat"][0]
 
-    def _motion_seq(self, aud_feat, emo, rng, noise, frame_stride=1):
+    async def _motion_seq(self, aud_feat, emo, rng, noise, frame_stride=1):
         kw = self.kw
         ch = ConditionHandler(use_emo=True, use_sc=True, use_eye_open=True, use_eye_ball=True, seq_frames=80)
         ch.setup(self.info, emo, eye_f0_mode=kw["eye_f0_mode"], ch_info=kw["ch_info"])
@@ -274,13 +285,14 @@ class WebAvatar:
             c = cond[idx:idx + a2m.seq_frames][None]
             if c.shape[1] < a2m.seq_frames:
                 c = np.concatenate([c, np.stack([c[:, -1]] * (a2m.seq_frames - c.shape[1]), 1)], 1)
-            res = a2m(c, res)
+            pred = await a2m.lmdm(a2m.kp_cond, c, a2m.sampling_timesteps)
+            res = a2m.update_from_prediction(pred, res)
         res = a2m._smo(res[:, :n], 0, n)
         # All overlapping predictions and smoothing above stay on the original 25 Hz timeline.
         # Only convert the final samples the caller will actually display into pose dictionaries.
         return a2m.cvt_fmt(res[:, ::frame_stride])
 
-    def plan(self, wav, emotion=None, head_motion=1.0, gestures=None, seed=1, noise=None, frame_stride=1):
+    async def plan(self, wav, emotion=None, head_motion=1.0, gestures=None, seed=1, noise=None, frame_stride=1):
         """Return packed poses at source indices 0, stride, ...; n is the packed count."""
         if frame_stride not in (1, 5):
             raise ValueError("frame_stride must be 1 (export) or 5 (live)")
@@ -289,17 +301,22 @@ class WebAvatar:
         if len(wav) == 0:
             raise ValueError("the audio contains no samples")
         n = math.ceil(len(wav) / SR * FPS)
-        feat = self._audio_features(wav, n)
+        feat = await self._audio_features(wav, n)
         rng = np.random.default_rng(seed)
         random.seed(seed)  # as avatar._seed: MotionStitch draws blink timing from `random` (identical to the package)
         np.random.seed(seed)
-        motion = self._motion_seq(feat, _emotion(emotion, self.kw["emo"]), rng, noise, frame_stride)
+        motion = await self._motion_seq(feat, _emotion(emotion, self.kw["emo"]), rng, noise, frame_stride)
         kw, info = self.kw, self.info
         ctrl = dict(kw["overall_ctrl_info"])
         if head_motion != 1.0:
             ctrl["pose_gain"] = float(head_motion)
-        ms = MotionStitch(lambda kp_s, kp_d: net("stitch", kp_s=np.asarray(kp_s, np.float32).reshape(1, 21, 3),
-                                                 kp_d=np.asarray(kp_d, np.float32).reshape(1, 21, 3))["kp_d_new"])
+        # MotionStitch returns stitch_net's result untouched alongside kp_s.
+        async def stitch(kp_s, kp_d):
+            out = await async_net("stitch", kp_s=np.asarray(kp_s, np.float32).reshape(1, 21, 3),
+                                  kp_d=np.asarray(kp_d, np.float32).reshape(1, 21, 3))
+            return out["kp_d_new"]
+
+        ms = MotionStitch(stitch)
         ms.setup(N_d=kw["N_d"], use_d_keys=kw["use_d_keys"], relative_d=kw["relative_d"], drive_eye=kw["drive_eye"],
                  delta_eye_arr=kw["delta_eye_arr"], delta_eye_open_n=kw["delta_eye_open_n"],
                  fade_out_keys=tuple(kw["fade_out_keys"]), fade_type=kw["fade_type"], flag_stitching=kw["flag_stitching"],
@@ -313,7 +330,8 @@ class WebAvatar:
             # lookup and gesture controls must use source frame indices, not live slots.
             i = slot * frame_stride
             ms.idx = i
-            kp.append(ms(info["x_s_info_lst"][0], pose, **(gest[i] if gest else {})))
+            s, d = ms(info["x_s_info_lst"][0], pose, **(gest[i] if gest else {}))
+            kp.append((s, await d if ms.flag_stitching else d))
         kp_s = np.concatenate([k[0] for k in kp]).astype(np.float32)
         kp_d = np.concatenate([k[1] for k in kp]).astype(np.float32)
         return to_js({"n": len(motion), "source_frames": n, "frame_stride": frame_stride,

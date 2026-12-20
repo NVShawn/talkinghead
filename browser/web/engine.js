@@ -267,6 +267,7 @@ export class Engine {
 
   // Python -> JS bridge: feeds {name: {data: TypedArray, shape}} -> {name: {data, shape}} (CPU copies)
   async #run(name, feeds) {
+    if(this.motionStage)this.motionStage=`motion inference: ${name}`;
     if(this.registrationStage && name==='motion_extractor') this.#registrationStep('motion extractor inference');
     const sess = await this.#session(name);
     const inputs = {};
@@ -442,13 +443,14 @@ export class Engine {
 
   async #motionPlan(mono16k, {emotion = null, headMotion = 1, seed = 1, frameStride = 1} = {}) {
     if (!this.avatar) throw Error('Register a portrait first.');
-    this.status('planning the motion');
+    this.status('planning the motion');this.motionStage='starting async motion planner';
     const wav = this.wa.array(mono16k, 'float32', [mono16k.length]);
     try {
       const kwargs = {wav, head_motion:headMotion, seed, frame_stride:frameStride};
       if (emotion != null) kwargs.emotion = emotion;
-      return await this.avatar.plan.callPromisingKwargs(kwargs);
-    } catch (e) { throw Error(pyError(e)); } finally { wav.destroy();await this.#dropSessions('hubert_body','hubert_out','lmdm','stitch'); }
+      // plan is a Python coroutine. Await its PyProxy normally; never suspend a WASM stack here.
+      return await this.avatar.plan.callKwargs(kwargs);
+    } catch (e) { throw Error(`${this.motionStage}: ${pyError(e)}`); } finally { this.motionStage=null;wav.destroy();await this.#dropSessions('hubert_body','hubert_out','lmdm','stitch'); }
   }
 
   async #withImage(plan, i, consume) {
