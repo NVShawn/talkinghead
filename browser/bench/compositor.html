@@ -49,6 +49,12 @@ try {
       await shown.copyTo(actual,{format:'RGBA'}); shown.close();
       if (actual.some((v,i)=>Math.abs(v-pixels[i])>1)) throw Error('Live canvas differs from encoded frame input');
     }
+    if(!count){
+      const cpu=await createCompositor(device,frame,W,H,{roi,map1,map2,mask},0,true);
+      const frameOut=await cpu.readbackFrame({gpuBuffer:buf},{timestamp:0});
+      const actual=new Uint8Array(pixels.length);await frameOut.copyTo(actual,{format:'RGBA'});frameOut.close();cpu.close();
+      if(actual.some((v,i)=>v!==pixels[i]))throw Error('Buffered RGBA video input differs from compositor pixels');
+    }
     comp.close();
   }
   const error=await device.popErrorScope(); if(error) throw Error(error.message);

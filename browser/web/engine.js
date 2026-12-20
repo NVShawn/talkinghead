@@ -465,7 +465,7 @@ export class Engine {
     try {
       const candidate = this.decoderPrecision === 'mixed-fp16' ? this.mixedDecoder : this.optimizeDecoder && this.fastDecoder;
       const {img} = candidate ? await candidate.run({feat},this.fS) : await (this.sessions.get('decoder') || await this.#session('decoder')).run({feat});
-      try { return consume(img); } finally { img.dispose(); }
+      try { return await consume(img); } finally { img.dispose(); }
     } finally { feat.dispose(); }
   }
 
@@ -473,14 +473,14 @@ export class Engine {
     return planPoses(plan.kp_d, {limit: Math.min(32, Math.max(4, Math.floor(plan.n/20))), bank});
   }
 
-  async #buildCompositor(plan, poses) {
+  async #buildCompositor(plan, poses, readback=false) {
     const {width:W,height:H,rgb} = this.photo;
     const frame = new Uint8ClampedArray(W*H*4);
     for (let i=0,j=0; i<W*H; i++,j+=3) {
       frame[4*i]=rgb[j]; frame[4*i+1]=rgb[j+1]; frame[4*i+2]=rgb[j+2]; frame[4*i+3]=255;
     }
     const device = ort.env.webgpu.device;
-    const compositor = await createCompositor(device, frame, W,H,this.maps,poses?.anchors.length);
+    const compositor = await createCompositor(device, frame, W,H,this.maps,poses?.anchors.length,readback);
     try {
       if (poses) {
         for (const [z,i] of poses.anchors.entries()) {
@@ -534,7 +534,8 @@ export class Engine {
       const start = performance.now();
       if (renderer === "atlas") poses = this.#poses(plan, cached?.bank);
       const device = ort.env.webgpu.device;
-      compositor = cached ? cached.compositor : await this.#buildCompositor(plan,poses);
+      const readback=this.lowMemory && renderer==='neural' && fps===5;
+      compositor = cached ? cached.compositor : await this.#buildCompositor(plan,poses,readback);
       setupMs = performance.now() - start;
       for (let i = 0; i < plan.n; i++) {
         const start = performance.now();
@@ -544,7 +545,7 @@ export class Engine {
         let vf;
         if (neutral && plan.neutral[i]) { vf=new VideoFrame(neutral,init); reusedNeutral++; }
         else {
-          vf=poses ? compositor.atlasFrame(poses,i,init) : await this.#withImage(plan,i,img=>compositor.neuralFrame(img,init));
+          vf=poses ? compositor.atlasFrame(poses,i,init) : await this.#withImage(plan,i,img=>readback?compositor.readbackFrame(img,init):compositor.neuralFrame(img,init));
           if (plan.neutral?.[i]) neutral=vf.clone(); // identical source/driving keypoints, not an approximation
         }
         try { video.encode(vf, {keyFrame: i % (2 * fps) === 0}); } finally { vf.close(); }

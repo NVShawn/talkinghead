@@ -58,13 +58,18 @@ const pack = planar + `
   textureStore(layer,gid.xy,vec4f(pixel(vec2i(gid.xy)-1),1));
 }`;
 
-export async function createCompositor(device, rgba, W, H, maps, count) {
-  const canvas = new OffscreenCanvas(W,H), ctx = canvas.getContext('webgpu');
-  const format = navigator.gpu.getPreferredCanvasFormat(), resources = [];
+export async function createCompositor(device, rgba, W, H, maps, count, readback=false) {
+  const canvas = readback ? null : new OffscreenCanvas(W,H), ctx = canvas?.getContext('webgpu');
+  const format = readback?'rgba8unorm':navigator.gpu.getPreferredCanvasFormat(), resources = [];
   const own = r => { resources.push(r); return r; };
-  const close = () => { ctx.unconfigure(); for (const r of resources) r.destroy(); };
+  const close = () => { ctx?.unconfigure(); for (const r of resources) r.destroy(); };
   try {
-    ctx.configure({device,format,alphaMode:'opaque'});
+    ctx?.configure({device,format,alphaMode:'opaque'});
+    // Native video on tablets: encode completed RGBA bytes, not a canvas surface
+    // whose drawable may be replaced before the media encoder consumes it.
+    const stride=Math.ceil(W*4/256)*256;
+    const surface=readback && own(device.createTexture({size:[W,H],format,usage:GPUTextureUsage.RENDER_ATTACHMENT|GPUTextureUsage.COPY_SRC}));
+    const staging=readback && own(device.createBuffer({size:stride*H,usage:GPUBufferUsage.COPY_DST|GPUBufferUsage.MAP_READ}));
     const module = device.createShaderModule({code:common+(count ? blend : exact)});
     const pipeline = await device.createRenderPipelineAsync({layout:'auto',vertex:{module,entryPoint:'vs'},
       fragment:{module,entryPoint:'fs',targets:[{format}]},primitive:{topology:'triangle-list'}});
@@ -87,8 +92,10 @@ export async function createCompositor(device, rgba, W, H, maps, count) {
     }
     function draw(bindGroup, init) {
       const cmd = device.createCommandEncoder(), pass = cmd.beginRenderPass({colorAttachments:[{
-        view:ctx.getCurrentTexture().createView(),loadOp:'clear',clearValue:[0,0,0,1],storeOp:'store'}]});
-      pass.setPipeline(pipeline); pass.setBindGroup(0,bindGroup); pass.draw(3); pass.end(); device.queue.submit([cmd.finish()]);
+        view:(surface||ctx.getCurrentTexture()).createView(),loadOp:'clear',clearValue:[0,0,0,1],storeOp:'store'}]});
+      pass.setPipeline(pipeline); pass.setBindGroup(0,bindGroup); pass.draw(3); pass.end();
+      if(surface)cmd.copyTextureToBuffer({texture:surface},{buffer:staging,bytesPerRow:stride},[W,H]);
+      device.queue.submit([cmd.finish()]);
       if (init) return new VideoFrame(canvas,init);
     }
     function atlasDraw(poses,i,init) {
@@ -102,6 +109,11 @@ export async function createCompositor(device, rgba, W, H, maps, count) {
       const cmd = device.createCommandEncoder(), pass = cmd.beginComputePass();
       pass.setPipeline(packer); pass.setBindGroup(0,bg); pass.dispatchWorkgroups(Math.ceil(PADDED/8),Math.ceil(PADDED/8)); pass.end(); device.queue.submit([cmd.finish()]);
     }, neuralFrame(img,init) { return draw(bind({buffer:img.gpuBuffer}),init); },
+    async readbackFrame(img,init) {
+      draw(bind({buffer:img.gpuBuffer}));await staging.mapAsync(GPUMapMode.READ);
+      try{return new VideoFrame(new Uint8Array(staging.getMappedRange()),{...init,format:'RGBA',codedWidth:W,codedHeight:H,layout:[{offset:0,stride}]});}
+      finally{staging.unmap();}
+    },
     neuralBitmap(img) { draw(bind({buffer:img.gpuBuffer})); return canvas.transferToImageBitmap(); }, atlasFrame: atlasDraw, presentAtlas(poses,i,target) {
       atlasDraw(poses,i);
       target.transferFromImageBitmap(canvas.transferToImageBitmap());

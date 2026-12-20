@@ -50,6 +50,12 @@ el('speak').onclick=async()=>{
           video.onloadeddata=()=>done();video.onerror=()=>done(Error(video.error?.message||'Video decode failed'));
           video.src=videoURL;video.load();if(old)URL.revokeObjectURL(old);
         });
+        // A loadeddata event can precede WebKit updating the drawable for a
+        // replacement Blob URL. Seek inside frame zero before inspecting pixels.
+        await new Promise((resolve,reject)=>{
+          const timer=setTimeout(()=>{video.onseeked=null;reject(Error('Timed out seeking to the first video frame'));},10000);
+          video.onseeked=()=>{video.onseeked=null;clearTimeout(timer);resolve();};video.currentTime=.005;
+        });
         // Inspect decoded video, not the poster and not a count of submitted GPU commands.
         const c=document.createElement('canvas');c.width=c.height=32;const ctx=c.getContext('2d');ctx.drawImage(video,0,0,32,32);
         const pixels=ctx.getImageData(0,0,32,32).data;let lo=255,hi=0;for(let i=0;i<pixels.length;i+=4){lo=Math.min(lo,pixels[i]);hi=Math.max(hi,pixels[i]);}

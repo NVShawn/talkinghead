@@ -29,7 +29,7 @@ try {
     await page.evaluate(()=>{if(document.querySelector('#face').paused&&!document.querySelector('#next').hidden)document.querySelector('#next').click();});
     await page.waitForFunction(n=>document.querySelector('#metrics').textContent.includes(`video_clip {"clip":${n},`)||document.querySelector('#metrics').textContent.includes('stage_error'),i+1,{timeout:180000});
   }
-  assert.ok((await rows()).every(x=>x.seconds<=2 && x.decoded_range>12));assert.equal((await rows()).length,total);
+  console.log(await page.locator('#metrics').innerText());assert.ok((await rows()).every(x=>x.seconds<=2 && x.decoded_range>12));assert.equal((await rows()).length,total);
   // Decode two real frames from the native player; a nonblank still poster is not motion.
   const changed=await page.locator('#face').evaluate(async v=>{
     v.pause();const c=document.createElement('canvas');c.width=c.height=96;const ctx=c.getContext('2d');
