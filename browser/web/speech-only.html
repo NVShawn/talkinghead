@@ -7,7 +7,7 @@
 <script type="module">
 import {LocalVoice,wave} from './text-playback.js';import {speechGate,audioReason} from './speech-gate.js';
 const el=id=>document.getElementById(id),q=new URLSearchParams(location.search),low=q.get('profile')==='low',puck=q.get('voice')==='puck-pilot';
-const gate=speechGate(low?'low':'standard');el('why').textContent=audioReason(gate.cached()||{reason:q.get('reason')});
+const gate=speechGate(low?'low':'standard');const prior=gate.cached();el('why').textContent=audioReason(prior?.audioOnly?prior:{reason:q.get('reason')});
 el('retest').onclick=()=>{gate.reset();const u=new URL('text.html',location.href);u.searchParams.set('live',q.get('live')==='fixed5'?'fixed5':'auto');if(low)u.searchParams.set('memory','low');if(puck)u.searchParams.set('voice','puck-pilot');location.replace(u);};
 let url;el('speak').disabled=false;el('speak').onclick=async()=>{
   const text=el('words').value.trim();if(!text)return;el('speak').disabled=true;el('player').pause();let v;

@@ -36,7 +36,7 @@ function audioPage(d){leaving=true;const u=new URL('speech-only.html',location.h
   u.searchParams.set('reason',d.reason==='measured'?'slow':d.reason);u.searchParams.set('profile',lowMemory?'low':'standard');
   u.searchParams.set('live',query.get('live'));if(query.get('voice')==='puck-pilot')u.searchParams.set('voice','puck-pilot');location.replace(u);}
 async function startDemo(){
-if(known || (live && !navigator.gpu)){audioPage(known||{reason:'unavailable'});return;}
+if(known?.audioOnly || (live && !navigator.gpu)){audioPage(known?.audioOnly?known:{reason:'unavailable'});return;}
 if(live)gate.begin();
 const [{Engine}]=await Promise.all([import('./engine.js'),new Promise((resolve,reject)=>{
   const s=document.createElement('script');s.onload=resolve;s.onerror=()=>reject(Error('Avatar runtime unavailable'));
@@ -110,7 +110,9 @@ el('copy-gpu').onclick=async()=>{
   try{await navigator.clipboard.writeText(JSON.stringify(lastReport,null,2));status('Copied GPU benchmark result.');}
   catch{status('Clipboard unavailable — select the gpu_benchmark row below to copy it.');}
 };
-el('forget-gpu').onclick=()=>{engine.forgetGPUChoices();location.reload();};
+el('forget-gpu').onclick=()=>{engine.forgetGPUChoices();gate.reset();location.reload();};
+if(live){const retest=document.createElement('button');retest.textContent='Retest animation speed';
+  retest.onclick=()=>{gate.reset();location.reload();};el('memory').append(' ',retest);}
 el('bench-cancel').onclick=()=>controller?.abort();
 el('benchmark').onclick=async()=>{
   const resumeLoop=loopMode && screen.loop && !screen.paused;
@@ -124,7 +126,8 @@ el('benchmark').onclick=async()=>{
     }});
     el('gpu-report').textContent=rows.join('\n')+
       (report.saved?'\nApplied and saved in this browser.':'\nApplied for this session only.');
-    if(live){const d=await gate.measure(engine);stats('render_speed',d);if(d.audioOnly){audioPage(d);return;}}
+    gate.reset(); // export and live share the standard renderer's GPU kernel choices
+    if(live){const d=await gate.measure(engine);engine.speechFPS=d.fps;stats('render_speed',d);if(d.audioOnly){audioPage(d);return;}}
     lastReport=report;el('copy-gpu').disabled=false;stats('gpu_benchmark',report);status('Ready — GPU benchmark complete.');
   } catch(e){const message=e.name==='AbortError'?'Cancelled; no new profile saved.':'Benchmark failed: '+e.message;
     el('gpu-report').textContent=[...rows,message].join('\n');status('Ready — '+message);}
@@ -144,7 +147,7 @@ async function portrait(file,bundled=false) {
     stats('portrait',{register_ms:performance.now()-start,path:engine.timings.registration});
     if(live && !tested){phase='speed check';let d;
       try{d=await gate.measure(engine);}catch(e){stats('graphics_error',{message:String(e.message||e)});audioPage({reason:'unavailable'});return;}
-      stats('render_speed',d);tested=true;if(d.audioOnly){audioPage(d);return;}}
+      stats('render_speed',d);engine.speechFPS=d.fps;tested=true;if(d.audioOnly){audioPage(d);return;}}
     if(!voice?.sampleRate){phase='preparing voice';status('preparing local voice');await voiceReady();}
     status('Ready'); controls(true);
   } catch (e) {const detail=engine.registrationError||{stage:phase,message:String(e.message||e)};

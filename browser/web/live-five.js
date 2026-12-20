@@ -17,6 +17,7 @@ export async function playLive(engine,voice,text,canvas,ctx,signal,onUpdate=()=>
   const auto=mode==='auto';
   const prior=auto && history.get(engine.fS);
   const rate=prior && prior.epoch===engine.kernelEpoch ? prior.rate : new LiveRate();
+  if(auto && !rate.samples.length && engine.speechFPS>0)rate.observe(1000/engine.speechFPS);
   if(auto)history.set(engine.fS,{epoch:engine.kernelEpoch,rate});
   const targetFPS=()=>auto?rate.fps:5;
   const queue=[];let source,raf,tailTimer,wake,producer,finish,stopped=false,failure;
@@ -36,7 +37,7 @@ export async function playLive(engine,voice,text,canvas,ctx,signal,onUpdate=()=>
   try {
     const target=canvas.getContext('bitmaprenderer');
     if(!target)throw Error('Live playback requires an ImageBitmap rendering context.');
-    if(auto)engine.status?.('Measuring live GPU render time…');
+    if(auto)engine.status?.('Preparing live frames…');
     signal.throwIfAborted();enqueue(await draw(last,false)); // cold qualification is not sustainable render time
     signal.throwIfAborted();
     let second=nextLiveFrame(mode,rate,last,-Infinity,track);

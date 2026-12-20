@@ -23,8 +23,9 @@ function status(s){el('status').textContent=s;mark(s);}
 try{const prev=sessionStorage.getItem(key);if(prev)stats('previous_unfinished',JSON.parse(prev));}catch{}
 clearMark();el('again').onclick=()=>{clearMark();location.reload();};
 stats('app',{build,planner:'async',playback:'buffered-video'});
-el('status').textContent=known?`Ready — audio only. ${audioReason(known)}`:'Ready — enter a sentence.';el('speak').disabled=false;
-if(known){el('speak').textContent='Speak';video.hidden=true;el('retest').hidden=false;}
+el('status').textContent=known?.audioOnly?`Ready — audio only. ${audioReason(known)}`:'Ready — enter a sentence.';el('speak').disabled=false;
+if(known)el('retest').hidden=false;
+if(known?.audioOnly){el('speak').textContent='Speak';video.hidden=true;}
 el('speak').onclick=async()=>{
   const sentence=el('words').value.trim();if(!sentence){el('status').textContent='Enter a sentence first.';return;}
   el('speak').disabled=true;el('words').disabled=true;
@@ -42,13 +43,13 @@ el('speak').onclick=async()=>{
     try{await v.init({modelURL,maxThreads:1});rate=v.sampleRate;stage='Piper synthesis';status('Synthesizing locally…');pcm=await v.synthesize(sentence);}finally{v.close();}
     const clips=tabletClips(pcm,rate);stats('voice_complete',{sample_rate:rate,samples:pcm.length,tts_and_setup_ms:Math.round(performance.now()-start),clips:clips.length});
     el('audio').src=URL.createObjectURL(wave(pcm,rate));el('audioOnly').hidden=false;
-    if(known || !navigator.gpu){await audioOnly(known||{reason:'unavailable'});return;}
+    if(known?.audioOnly || !navigator.gpu){await audioOnly(known?.audioOnly?known:{reason:'unavailable'});return;}
     gate.begin();stage='avatar runtime';status('Speech ready. Starting the portrait…');
     await new Promise((resolve,reject)=>{const s=document.createElement('script');s.onload=resolve;s.onerror=()=>reject(Error('Avatar runtime download failed'));s.src='https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/ort.webgpu.min.js';document.head.append(s);});
     const {Engine}=await import('./engine.js'),engine=new Engine({onStatus:status,lowMemory:true});await engine.init();
     stage='portrait registration';const r=await fetch('../../examples/faces/face06.jpg');if(!r.ok)throw Error('Example portrait unavailable');
     await engine.register(await r.blob(),{usePreparedExample:true});stats('portrait',{path:engine.timings.registration});
-    stage='speed check';const decision=await gate.measure(engine);stats('render_speed',decision);
+    stage='speed check';const decision=await gate.measure(engine);stats('render_speed',decision);el('retest').hidden=false;
     if(decision.audioOnly){await audioOnly(decision);return;}
     const next=async()=>{
       if(busy||clip>=clips.length)return;busy=true;el('next').hidden=true;video.pause();el('audio').pause();
