@@ -94,7 +94,7 @@ def stage_demo(dest, voice_pilot=False):
     # .git), ignored model experiments, a home directory or user uploads.
     web = ROOT / 'browser/web'
     modules = ('engine', 'gpu-compositor', 'live-five', 'live-rate', 'text-playback', 'piper-worker', 'model-cache',
-               'decoder-kernels', 'decoder-scratch', 'gpu-benchmark', 'mixed-decoder', 'pose-atlas', 'tiled-warp', 'warp-kernels', 'pilot-voice')
+               'decoder-kernels', 'decoder-scratch', 'gpu-benchmark', 'mixed-decoder', 'pose-atlas', 'tiled-warp', 'warp-kernels', 'pilot-voice', 'tablet-clips')
     assets = [web/'text.html', web/'example/face06.npz', *(web/f'{name}.js' for name in modules), web/'py/web_avatar.py', web/'py/pkg/manifest.json',
               *(web/'py/pkg/ampixa_talkinghead'/f for f in FILES), web/'warp/head.onnx', web/'warp/tail.onnx',
               web/'warp/manifest.json', web/'decoder/manifest.json', web/'mixed/decoder-fp16.onnx',

@@ -267,7 +267,11 @@ export class Engine {
 
   // Python -> JS bridge: feeds {name: {data: TypedArray, shape}} -> {name: {data, shape}} (CPU copies)
   async #run(name, feeds) {
-    if(this.motionStage)this.motionStage=`motion inference: ${name}`;
+    if(this.motionStage && this.motionStage!==`motion inference: ${name}`){
+      this.motionStage=`motion inference: ${name}`;this.status(this.motionStage);
+      // Diffusion predictions are complete before stitching the first pose.
+      if(name==='stitch')await this.#dropSessions('lmdm');
+    }
     if(this.registrationStage && name==='motion_extractor') this.#registrationStep('motion extractor inference');
     const sess = await this.#session(name);
     const inputs = {};
@@ -393,19 +397,20 @@ export class Engine {
     }
   }
 
-  async speak(audioFile, {emotion = null, headMotion = 1.0, seed = 1, onFrame = () => {}, renderer = "neural", reusePoses = false} = {}) {
+  async speak(audioFile, {emotion = null, headMotion = 1.0, seed = 1, onFrame = () => {}, renderer = "neural", reusePoses = false, frameStride = 1} = {}) {
+    if (frameStride!==1 && !(frameStride===5 && renderer==='neural'))throw Error('Invalid video frame stride');
     if (!["neural", "atlas"].includes(renderer)) throw new Error(`unknown renderer: ${renderer}`);
     if (!this.avatar) throw new Error("register a photo first");
     const t0 = performance.now();
     this.status("reading the audio");
     const {original, mono16k} = await this.decodeAudio(audioFile);
-    const plan = await this.#motionPlan(mono16k, {emotion, headMotion, seed});
+    const plan = await this.#motionPlan(mono16k, {emotion, headMotion, seed, frameStride});
     this.debug = {mono16k, plan};  // for test.html diagnostics
     const t1 = performance.now();
-    const {blob, stats} = await this.#render(plan, original, onFrame, renderer, reusePoses);
+    const {blob, stats} = await this.#render(plan, original, onFrame, renderer, reusePoses, undefined, FPS/frameStride);
     const t2 = performance.now();
     this.timings.speak = {frames: plan.n, audio_motion_s: (t1 - t0) / 1000, render_s: (t2 - t1) / 1000,
-                          ms_per_frame: (t2 - t1) / plan.n, clip_s: plan.n / FPS, ...stats};
+                          ms_per_frame: (t2 - t1) / plan.n, clip_s: original.duration, fps: FPS/frameStride, ...stats};
     return blob;
   }
 
@@ -546,7 +551,7 @@ export class Engine {
         // Include GPU completion in the frame deadline, not just JS command submission. This
         // also yields to browser events without a fixed per-frame progress timer.
         await device.queue.onSubmittedWorkDone();
-        while (video.encodeQueueSize > 8) await new Promise((r) => setTimeout(r, 1));
+        while (video.encodeQueueSize > (this.lowMemory?1:8)) await new Promise((r) => setTimeout(r, 1));
         check();
         onFrame(i, plan.n);
         const elapsed = performance.now() - start;

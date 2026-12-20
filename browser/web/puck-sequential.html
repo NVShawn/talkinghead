@@ -1,45 +1,66 @@
 <!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Puck · voice first</title>
-<style>body{font:1rem system-ui;max-width:42rem;margin:1.5rem auto;padding:0 1rem}button{margin:.6rem 0}textarea,canvas{width:100%;box-sizing:border-box}canvas{object-fit:contain;max-height:45vh}pre{white-space:pre-wrap;overflow-wrap:anywhere}</style>
-<h1>Puck · voice first</h1><p>Puck speaks locally, then the browser closes the voice worker and starts the portrait. Use one sentence per page load. Keep this tab online.</p>
+<title>Puck · tablet video</title>
+<style>body{font:1rem system-ui;max-width:42rem;margin:1.5rem auto;padding:0 1rem}button{margin:.6rem 0}textarea,video{width:100%;box-sizing:border-box}video{display:block;object-fit:contain;max-height:48vh;background:#222}pre{white-space:pre-wrap;overflow-wrap:anywhere}</style>
+<h1>Puck · tablet video</h1><p>Puck synthesizes the whole sentence locally. Then the portrait renders a replayable 5 FPS video, not a live canvas. Longer speech uses clips of up to two seconds: the voice stays intact, but motion restarts at each cut and playback can pause while the next clip renders.</p>
 <label for="words">English text (up to 300 characters)</label><textarea id="words" rows="2" maxlength="300">Hello from Puck!</textarea>
 <button id="speak" disabled>Speak and animate</button> <button id="again" hidden>Start a new sentence</button>
-<p id="status" role="status">Loading…</p><canvas id="face" hidden aria-label="Animated portrait"></canvas><pre id="metrics"></pre>
+<p id="status" role="status">Loading…</p><video id="face" controls playsinline preload="auto" aria-label="Rendered Puck video" poster="../../examples/faces/face06.jpg"></video>
+<button id="next" hidden>Next clip</button><details hidden id="audioOnly"><summary>Original synthesized audio only</summary><audio id="audio" controls></audio></details><pre id="metrics"></pre>
 <script type="module">
-import {LocalVoice} from './text-playback.js';
+import {LocalVoice,wave} from './text-playback.js';
 import {loadPilotVoice} from './pilot-voice.js';
-const el=id=>document.getElementById(id),status=s=>el('status').textContent=s;
+import {tabletClips} from './tablet-clips.js';
+const el=id=>document.getElementById(id),video=el('face'),key='puck-tablet-progress';
 const stats=(key,data)=>el('metrics').textContent+=key+' '+JSON.stringify(data)+'\n';
-el('again').onclick=()=>location.reload();
-stats('app',{build:document.querySelector('meta[name="demo-build"]')?.content||'checkout',planner:'async'});
-status('Ready — enter a sentence.');el('speak').disabled=false;
+const build=document.querySelector('meta[name="demo-build"]')?.content||'checkout';
+let clip=0;
+function mark(stage){try{sessionStorage.setItem(key,JSON.stringify({build,clip,stage}));}catch{}}
+function clearMark(){try{sessionStorage.removeItem(key);}catch{}}
+function status(s){el('status').textContent=s;mark(s);}
+try{const prev=sessionStorage.getItem(key);if(prev)stats('previous_unfinished',JSON.parse(prev));}catch{}
+clearMark();el('again').onclick=()=>{clearMark();location.reload();};
+stats('app',{build,planner:'async',playback:'buffered-video'});
+el('status').textContent='Ready — enter a sentence.';el('speak').disabled=false;
 el('speak').onclick=async()=>{
-  const sentence=el('words').value.trim();if(!sentence){status('Enter a sentence first.');return;}
+  const sentence=el('words').value.trim();if(!sentence){el('status').textContent='Enter a sentence first.';return;}
   el('speak').disabled=true;el('words').disabled=true;
-  let stage='audio output',ctx;
+  let stage='Piper setup',busy=false,videoURL;
+  const fail=e=>{const message=String(e.message||e);stats('stage_error',{stage,clip,message});el('status').textContent=`Error: [${stage}] ${message}`;clearMark();el('again').hidden=false;};
   try {
-    ctx=new AudioContext();await ctx.resume();
-    stage='Piper setup';status('Starting Puck’s voice…');
-    const {modelURL}=await loadPilotVoice(),v=new LocalVoice({lowMemory:true});let pcm,rate;
+    status('Starting Puck’s voice…');const {modelURL}=await loadPilotVoice(),v=new LocalVoice({lowMemory:true});let pcm,rate;
     const start=performance.now();
-    try {
-      await v.init({modelURL,maxThreads:1});rate=v.sampleRate;
-      stage='Piper synthesis';status('Synthesizing on this device…');pcm=await v.synthesize(sentence);
-    } finally {v.close();}
-    const voiceMs=performance.now()-start;
-    stats('voice_complete',{sample_rate:rate,samples:pcm.length,tts_and_setup_ms:Math.round(voiceMs)});
-    // No avatar runtime (even its module graph) starts until the worker is terminated.
+    try{await v.init({modelURL,maxThreads:1});rate=v.sampleRate;stage='Piper synthesis';status('Synthesizing locally…');pcm=await v.synthesize(sentence);}finally{v.close();}
+    const clips=tabletClips(pcm,rate);stats('voice_complete',{sample_rate:rate,samples:pcm.length,tts_and_setup_ms:Math.round(performance.now()-start),clips:clips.length});
+    el('audio').src=URL.createObjectURL(wave(pcm,rate));el('audioOnly').hidden=false;
     stage='avatar runtime';status('Speech ready. Starting the portrait…');
     await new Promise((resolve,reject)=>{const s=document.createElement('script');s.onload=resolve;s.onerror=()=>reject(Error('Avatar runtime download failed'));s.src='https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/ort.webgpu.min.js';document.head.append(s);});
     const {Engine}=await import('./engine.js'),engine=new Engine({onStatus:status,lowMemory:true});await engine.init();
     stage='portrait registration';const r=await fetch('../../examples/faces/face06.jpg');if(!r.ok)throw Error('Example portrait unavailable');
     await engine.register(await r.blob(),{usePreparedExample:true});stats('portrait',{path:engine.timings.registration});
-    const canvas=el('face');canvas.width=engine.photo.width;canvas.height=engine.photo.height;canvas.hidden=false;
-    stage='motion and playback';const {playLive}=await import('./live-five.js');
-    const result=await playLive(engine,{sampleRate:rate,threads:1,synthesize:async()=>pcm},sentence,canvas,ctx,new AbortController().signal,
-      s=>status(`Speaking · ${s.presented} frames shown`));
-    stats('live',{audio_s:result.audio_s,presented:result.presented,decoder_precision:result.decoder_precision});status('Finished.');
-  } catch(e){const message=String(e.message||e);stats('stage_error',{stage,message});status(`Error: [${stage}] ${message}`);}
-  finally {el('again').hidden=false;if(ctx)await ctx.close();}
+    const next=async()=>{
+      if(busy||clip>=clips.length)return;busy=true;el('next').hidden=true;video.pause();el('audio').pause();
+      try{
+        const chunk=clips[clip++];stage=`rendering clip ${clip}/${clips.length}`;status(stage);
+        const mp4=await engine.speak(wave(chunk,rate),{frameStride:5});
+        stage='video decode';status('Decoding rendered clip…');
+        const old=videoURL;videoURL=URL.createObjectURL(mp4);
+        await new Promise((resolve,reject)=>{
+          const done=e=>{clearTimeout(timer);video.onloadeddata=video.onerror=null;e?reject(e):resolve();};
+          const timer=setTimeout(()=>done(Error('No decoded frame after 20 seconds')),20000);
+          video.onloadeddata=()=>done();video.onerror=()=>done(Error(video.error?.message||'Video decode failed'));
+          video.src=videoURL;video.load();if(old)URL.revokeObjectURL(old);
+        });
+        // Inspect decoded video, not the poster and not a count of submitted GPU commands.
+        const c=document.createElement('canvas');c.width=c.height=32;const ctx=c.getContext('2d');ctx.drawImage(video,0,0,32,32);
+        const pixels=ctx.getImageData(0,0,32,32).data;let lo=255,hi=0;for(let i=0;i<pixels.length;i+=4){lo=Math.min(lo,pixels[i]);hi=Math.max(hi,pixels[i]);}
+        stats('video_clip',{clip,total:clips.length,frames:engine.timings.speak.frames,fps:5,seconds:chunk.length/rate,decoded_range:hi-lo});
+        if(hi-lo<12)throw Error('Decoded portrait frame is blank or nearly uniform');
+        el('status').textContent=`Clip ${clip} of ${clips.length} ready.`;clearMark();el('again').hidden=false;el('next').hidden=clip>=clips.length;
+        video.play().catch(e=>{if(e.name!=='AbortError')el('status').textContent=`Clip ${clip} ready — tap Play on the video.`;});
+      }catch(e){fail(e);}finally{busy=false;}
+    };
+    video.onended=()=>{if(clip<clips.length)next();else el('status').textContent='Finished — tap Play to replay this clip.';};
+    el('next').onclick=next;await next();
+  }catch(e){fail(e);}
 };
 </script></html>
