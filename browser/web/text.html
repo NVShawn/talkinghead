@@ -118,20 +118,22 @@ el('benchmark').onclick=async()=>{
     el('gpu-report').textContent=[...rows,message].join('\n');status('Ready — '+message);}
   finally{controller=null;el('bench-cancel').hidden=true;controls(true);if(resumeLoop)screen.play().catch(()=>{});}
 };
-async function portrait(file) {
-  busy();clearClip();forgetLoops();surface(!live);
+async function portrait(file,bundled=false) {
+  let phase='registration';busy();clearClip();forgetLoops();surface(!live);
   try {
     const start = performance.now();
-    await engine.register(file);
+    await engine.register(file,{usePreparedExample:lowMemory && bundled});
+    phase='displaying portrait preview';
     if (posterURL) URL.revokeObjectURL(posterURL);
     screen.poster = posterURL = URL.createObjectURL(file);
     screen.width = engine.photo.width; screen.height = engine.photo.height;
     if(live){const c=el('live-screen');c.width=screen.width;c.height=screen.height;
       c.getContext('bitmaprenderer').transferFromImageBitmap(await createImageBitmap(file,{resizeWidth:c.width,resizeHeight:c.height}));}
-    stats('portrait',{register_ms:performance.now()-start});
-    if(lowMemory && !voice.sampleRate){status('caching voice for on-demand synthesis');await voiceReady();}
+    stats('portrait',{register_ms:performance.now()-start,path:engine.timings.registration});
+    if(lowMemory && !voice.sampleRate){phase='preparing voice';status('caching voice for on-demand synthesis');await voiceReady();}
     status('Ready'); controls(true);
-  } catch (e) { status('Error: '+e.message); controls(false); }
+  } catch (e) {const detail=engine.registrationError||{stage:phase,message:String(e.message||e)};
+    stats('setup_error',detail);status(`Error: [${detail.stage}] ${detail.message}`);controls(false); }
 }
 el('photo').onchange = () => {
   const file = el('photo').files[0];
@@ -186,7 +188,7 @@ try {
     if (!r.ok) throw Error('Sample portrait unavailable'); return r.blob();
   });
   modelsReady = true;
-  await portrait(selected || sample);
+  await portrait(selected || sample,!selected);
   const avatar=engine.modelCache.stats, speech=voice.cacheStats || {hits:0,fetched:0,localBytes:0,notSaved:0};
   const hits=avatar.hits+speech.hits, fetched=avatar.fetched+speech.fetched, unsaved=avatar.notSaved+speech.notSaved;
   el('model-cache').textContent=`Model cache: ${hits} files (${((avatar.localBytes+speech.localBytes)/1e6).toFixed(1)} MB) loaded locally; ${fetched} fetched.`+

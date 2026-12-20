@@ -18,7 +18,7 @@ import {loadFastDecoder} from "./decoder-kernels.js";
 import {loadTiledWarp, sameFeatures, guardedFullPrecision} from "./tiled-warp.js";
 import {loadMixedDecoder, guardedDecoder} from "./mixed-decoder.js";
 
-import {AVATAR_CACHE, ModelCache} from "./model-cache.js";
+import {AVATAR_CACHE, ModelCache, graphBytes} from "./model-cache.js";
 
 const FPS = 25, SR = 16000;
 // Models: the public Hugging Face repo, pinned to the published commit so a later upload can never change this page.
@@ -106,8 +106,8 @@ export class Engine {
       // Populate Cache Storage serially for reuse by later phases, without
       // retaining all eight ONNX ArrayBuffers or constructing all eight sessions.
       ort.env.wasm.numThreads=1;
-      this.status('starting single-thread avatar runtime');await this.#session('motion_extractor');
-      for(const name of names.slice(1)){
+      this.status('starting single-thread avatar runtime');await this.#session('appearance');
+      for(const name of names.filter(n=>n!=='appearance')){
         if(this.modelCache.stats.notSaved)break; // don't fetch and discard a whole batch if storage is full
         this.status(`caching ${name}`);await this.#model(`web/${name}.onnx`);
       }
@@ -267,6 +267,7 @@ export class Engine {
 
   // Python -> JS bridge: feeds {name: {data: TypedArray, shape}} -> {name: {data, shape}} (CPU copies)
   async #run(name, feeds) {
+    if(this.registrationStage && name==='motion_extractor') this.#registrationStep('motion extractor inference');
     const sess = await this.#session(name);
     const inputs = {};
     for (const [k, v] of Object.entries(feeds)) {
@@ -285,6 +286,7 @@ export class Engine {
   }
 
   async #appearance(img256) {
+    if(this.registrationStage)this.#registrationStep('appearance inference');
     const sess = await this.#session("appearance");
     if (this.fS) this.fS.dispose();
     const out = await sess.run({img256: new ort.Tensor("float32", new Float32Array(img256), [1, 3, 256, 256])});
@@ -292,6 +294,7 @@ export class Engine {
   }
 
   #mesh(rgb, w, h) {
+    if(this.registrationStage)this.#registrationStep(`face landmark detection (${w}×${h})`);
     const src = rgb, rgba = new Uint8ClampedArray(w * h * 4);
     for (let i = 0, j = 0; i < w * h; i++, j += 3) {
       rgba[4 * i] = src[j]; rgba[4 * i + 1] = src[j + 1]; rgba[4 * i + 2] = src[j + 2]; rgba[4 * i + 3] = 255;
@@ -342,32 +345,51 @@ export class Engine {
     this.poseAtlas = null;
   }
 
-  async register(photoFile) {
-    const t0 = performance.now();
-    this.status("finding the face");
-    const {rgb, width, height} = await this.decodePhoto(photoFile);
-    const img = this.wa.array(rgb, "uint8", [height, width, 3]);
-    this.clearPoseAtlas();
-    if (this.avatar) {this.avatar.destroy();this.avatar=null;}
+  #registrationStep(stage) { this.registrationStage=stage;this.status('Portrait: '+stage); }
+
+  async register(photoFile,{usePreparedExample=false}={}) {
+    const t0=performance.now();let img,prepared=false;
+    this.registrationError=null;
     try {
+      this.#registrationStep('decoding photo');
+      const {rgb,width,height}=await this.decodePhoto(photoFile);
+      this.#registrationStep('copying photo to Python');
+      img=this.wa.array(rgb,'uint8',[height,width,3]);
+      this.clearPoseAtlas();
+      if(this.avatar){this.avatar.destroy();this.avatar=null;}
       if(this.lowMemory && this.fS){
         this.fS.dispose();this.fS=null;this.photo=null;this.maps=null;
         await this.#dropSessions('appearance');
       }
-      this.landmarker ??= await this.#initLandmarker();
-      this.avatar = await this.wa.WebAvatar.callPromising(img, this.kw);
-    } catch (e) {
-      throw new Error(pyError(e));
-    } finally {
-      img.destroy();
+      if(usePreparedExample && this.models===HF_MODELS){
+        this.#registrationStep('checking bundled portrait');
+        const sha=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',await photoFile.arrayBuffer())),x=>x.toString(16).padStart(2,'0')).join('');
+        prepared=sha==='bddf2aa030b8e295d948411a284695a6449f995553ce34f436260ce01dc4aa1f';
+      }
+      if(prepared){
+        this.#registrationStep('restoring bundled portrait geometry');
+        const bytes=await graphBytes('example/face06.npz',this.base,this.modelCache);
+        this.avatar=this.wa.prepared_example(img,this.kw,new Uint8Array(bytes));
+        await this.#appearance(this.avatar.take_prepared_crop());
+      }else{
+        this.#registrationStep('initializing MediaPipe face landmarker');
+        this.landmarker ??= await this.#initLandmarker();
+        this.#registrationStep('running portrait registration');
+        this.avatar=await this.wa.WebAvatar.callPromising(img,this.kw);
+      }
+      this.#registrationStep('building compositor maps');
+      const image=this.avatar.image();let pixels;
+      try{pixels=image.toJs();}finally{image.destroy();}
+      const [bytes,w,h]=pixels;this.photo={rgb:bytes,width:w,height:h};this.maps=this.avatar.putback_maps();
+      this.timings.register_s=(performance.now()-t0)/1000;
+      this.timings.registration=prepared?'bundled-example':'local-detection';
+    }catch(e){
+      this.registrationError={stage:this.registrationStage,message:pyError(e)};
+      throw Error(`Portrait [${this.registrationStage}]: ${this.registrationError.message}`);
+    }finally{
+      this.registrationStage=null;img?.destroy();
       if(this.lowMemory){this.landmarker?.close();this.landmarker=null;await this.#dropSessions('motion_extractor');}
     }
-    const image=this.avatar.image();let pixels;
-    try{pixels=image.toJs();}finally{image.destroy();}
-    const [bytes, w, h] = pixels;
-    this.photo = {rgb: bytes, width: w, height: h};
-    this.maps = this.avatar.putback_maps();  // already a JS object (to_js in Python)
-    this.timings.register_s = (performance.now() - t0) / 1000;
   }
 
   async speak(audioFile, {emotion = null, headMotion = 1.0, seed = 1, onFrame = () => {}, renderer = "neural", reusePoses = false} = {}) {

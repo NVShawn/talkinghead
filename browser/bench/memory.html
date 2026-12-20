@@ -7,11 +7,12 @@ const out=document.querySelector('#out');
 try {
   const engine=new Engine({lowMemory:true});
   function expect(...names){const actual=[...engine.sessions.keys()].sort().join();if(actual!==names.sort().join())throw Error(`Unexpected resident sessions: ${actual}`);}
-  await engine.init();expect('motion_extractor');
+  await engine.init();expect('appearance');
   if(ort.env.wasm.numThreads!==1 || engine.fastDecoder || engine.tiledWarp)throw Error('Extra startup resources in low-memory mode');
   const audio=wave(Float32Array.from({length:16000},(_,i)=>.1*Math.sin(i/12)),16000);
   for(const photo of ['face06','face04']){
-    await engine.register(await(await fetch(`../../examples/faces/${photo}.jpg`)).blob());expect('appearance');
+    await engine.register(await(await fetch(`../../examples/faces/${photo}.jpg`)).blob(),{usePreparedExample:true});expect('appearance');
+    if(engine.timings.registration!==(photo==='face06'?'bundled-example':'local-detection'))throw Error('Wrong registration path');
     if(engine.landmarker)throw Error('Detector was not closed');
     const track=await engine.prepareLive(audio);
     try{expect('appearance');const bitmap=await track.render(0);bitmap.close();expect('appearance','warp','decoder');}

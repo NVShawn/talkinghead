@@ -147,6 +147,30 @@ def _emotion(e, default):
     raise ValueError(f"emotion must be None or one of {EMOTIONS}, not {e!r}")
 
 
+def _sized_photo(img, max_size):
+    h, w = img.shape[:2]
+    s = min(1.0, max_size / max(h, w))
+    nh, nw = int(round(h * s)), int(round(w * s))
+    nh, nw = nh - nh % 2, nw - nw % 2
+    return cv2.resize(img, (nw, nh)) if (nh, nw) != (h, w) else img
+
+
+def prepared_example(img_rgb, kw, packed):
+    """Restore only face06's static registration inputs; appearance still runs locally."""
+    avatar = WebAvatar.__new__(WebAvatar)
+    avatar.kw = kw
+    img = _sized_photo(np.asarray(img_rgb, dtype=np.uint8), kw['max_size'])
+    with np.load(io.BytesIO(bytes(packed.to_py())), allow_pickle=False) as z:
+        if tuple(z['image_hw']) != img.shape[:2]:
+            raise ValueError('prepared portrait dimensions do not match')
+        kp = {k: z[k] for k in ('pitch', 'yaw', 'roll', 't', 'exp', 'scale', 'kp')}
+        avatar.info = {'x_s_info_lst':[kp], 'M_c2o_lst':[z['transform']], 'eye_open_lst':[z['eye_open']],
+                       'eye_ball_lst':[z['eye_ball']], 'sc':kp['kp'].flatten(), 'is_image_flag':True,
+                       'img_rgb_lst':[img]}
+        avatar._prepared_crop = z['crop'].reshape(3*256*256).astype(np.float32) / 255
+    return avatar
+
+
 class WebAvatar:
     """WebAvatar(img_rgb, kw) registers the photo (the appearance features stay in JS); plan(wav) returns the per-frame
     keypoints for the JS render loop."""
@@ -157,12 +181,7 @@ class WebAvatar:
 
     def _register(self, img):
         kw = self.kw
-        h, w = img.shape[:2]  # avatar._load_frames: longest side <= max_size, even sizes
-        s = min(1.0, kw["max_size"] / max(h, w))
-        nh, nw = int(round(h * s)), int(round(w * s))
-        nh, nw = nh - nh % 2, nw - nw % 2
-        if (nh, nw) != (h, w):
-            img = cv2.resize(img, (nw, nh))
+        img = _sized_photo(img, kw['max_size'])
         face = JSFaceLandmarks()
         lmk = face.crop_landmarks(img)
         if lmk is None or not len(lmk):
@@ -184,6 +203,11 @@ class WebAvatar:
         run_sync(js.thAppearance(to_js(x.ravel())))  # f_s stays in JS for the render loop
         return {"x_s_info_lst": [kp], "M_c2o_lst": [crop["M_c2o"]], "eye_open_lst": [eyes[0]], "eye_ball_lst": [eyes[1]],
                 "sc": kp["kp"].flatten(), "is_image_flag": True, "img_rgb_lst": [img]}
+
+    def take_prepared_crop(self):
+        crop = self._prepared_crop
+        del self._prepared_crop
+        return to_js(crop)
 
     def image(self):
         """The (possibly resized) photo the render composites onto, as (uint8 bytes, width, height)."""

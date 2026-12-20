@@ -35,6 +35,7 @@ export class ModelCache {
 // These small graph partitions/metadata are shipped alongside the JS, not at
 // pinned Hugging Face URLs. Change their cache keys whenever their contents change.
 export const graphVersions={
+  'example/face06.npz':'58b6eb6e4bf9aeda39e1439097744e201efa7b9fd60390ca5e176e41ff2fbc30',
   'warp/head.onnx':'719b2dce299f0ee97d35e8fc45eecf2aa8438f7aaee8a1f4853d97a8817ce5d1',
   'warp/tail.onnx':'f3eba409b8d6c1b97d908a7e9480363e2ce1b4ee03efbda1c21d94301cc2f59e',
   'warp/manifest.json':'3cc95c4930e55edaf615bc92a7720058556e68ac32be211e3b4449bda6fab6dc',
