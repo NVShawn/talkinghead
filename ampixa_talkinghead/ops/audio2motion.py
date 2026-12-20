@@ -155,6 +155,10 @@ class Audio2Motion:
         """
 
         pred_kp_seq = self.lmdm(self.kp_cond, aud_cond, self.sampling_timesteps)
+        return self.update_from_prediction(pred_kp_seq, res_kp_seq)
+
+    def update_from_prediction(self, pred_kp_seq, res_kp_seq=None):
+        """Apply a completed model prediction (also used by async browser inference)."""
         if res_kp_seq is None:
             res_kp_seq = pred_kp_seq   # [1, seq_frames, dim]
             res_kp_seq = self._smo(res_kp_seq, 0, res_kp_seq.shape[1])
