@@ -1,9 +1,12 @@
 import tempfile
 import unittest
 from contextlib import closing
+from http.client import HTTPConnection
+from http.server import ThreadingHTTPServer
 from pathlib import Path
+from threading import Thread
 
-from kernel_lab import Store, clean_result, followup
+from kernel_lab import Handler, Store, clean_result, followup
 
 
 def report(match=True):
@@ -92,6 +95,34 @@ class Lab(unittest.TestCase):
             db.execute("UPDATE tabs SET expires=0")
         with self.assertRaises(PermissionError):
             self.req("next")
+
+    def test_join_origin_policy(self):
+        with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+            server.store = self.s
+            server.origin = f"http://127.0.0.1:{server.server_port}"
+            thread = Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                for origin, reason in [
+                    (None, "origin-missing"),
+                    ("null", "origin-null"),
+                    ("https://other.invalid", "origin-mismatch"),
+                    (server.origin, None),
+                ]:
+                    headers = {"Content-Type": "application/json"}
+                    if origin is not None:
+                        headers["Origin"] = origin
+                    with closing(HTTPConnection("127.0.0.1", server.server_port)) as conn:
+                        conn.request(
+                            "POST", "/lab/join", '{"gpu":{"vendor":"test","architecture":"mock"}}', headers
+                        )
+                        response = conn.getresponse()
+                        self.assertEqual(response.status, 403 if reason else 200)
+                        self.assertEqual(response.getheader("X-Lab-Refusal"), reason)
+                        self.assertEqual(response.getheader("Referrer-Policy"), "same-origin")
+            finally:
+                server.shutdown()
+                thread.join()
 
     def test_bounds(self):
         self.assertIsNone(followup("decoder", "unsupported"))

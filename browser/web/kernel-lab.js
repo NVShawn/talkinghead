@@ -10,13 +10,13 @@ let controller,wake;
 function notify(){wake?.();}
 function wait(ms){return new Promise(r=>{const timer=setTimeout(done,ms);function done(){clearTimeout(timer);wake=null;r();}wake=done;});}
 function controls(){el('toggle').textContent=state.paused?'Resume testing':'Pause testing';el('tab').textContent=state.id||'not enrolled';}
-el('toggle').onclick=()=>{state.paused=!state.paused;if(state.paused)controller?.abort();save();controls();notify();};
+el('toggle').onclick=()=>{state.paused=!state.paused;delete state.pauseReason;if(state.paused)controller?.abort();save();controls();notify();};
 document.addEventListener('visibilitychange',()=>{if(document.hidden)controller?.abort();notify();});
 window.addEventListener('pagehide',()=>controller?.abort());
 async function post(op,body){
-  const r=await fetch('/lab/'+op,{method:'POST',mode:'same-origin',credentials:'omit',cache:'no-store',signal:AbortSignal.timeout(15000),
+  const r=await fetch('/lab/'+op,{method:'POST',mode:'same-origin',credentials:'omit',referrerPolicy:'same-origin',redirect:'error',cache:'no-store',signal:AbortSignal.timeout(15000),
     headers:{'Content-Type':'application/json',...(state.token?{Authorization:'Bearer '+state.token}:{})},body:JSON.stringify({...body,id:state.id})});
-  if(!r.ok){const e=Error(`Lab ${op}: HTTP ${r.status}`);e.status=r.status;throw e;}return r.json();
+  if(!r.ok){const e=Error(`Lab ${op}: HTTP ${r.status}`);e.status=r.status;e.refusal=r.headers.get('X-Lab-Refusal');throw e;}return r.json();
 }
 function empty(status,detail){return {status,detail,reference_ms:[],candidate_ms:[],diff:[]};}
 async function loop(){
@@ -34,8 +34,8 @@ async function loop(){
         el('report').textContent=state.last;delete state.pending;save();
         if(failed){location.replace('/');return;} // discard a potentially lost device; never retry the claimed job
       }
-      if(state.expires && Date.now()>=state.expires){state={paused:true};save();controls();status('Enrollment expired. Resume to start a new session.');}
-      if(state.paused||document.hidden){status(state.paused?'Paused. No new tests will run.':'Hidden. Tests paused until this tab is visible.');await wait(5000);continue;}
+      if(state.expires && Date.now()>=state.expires){state={paused:true,pauseReason:'Enrollment expired. Tap Resume testing to enroll again.'};save();controls();}
+      if(state.paused||document.hidden){status(state.paused?(state.pauseReason||'Paused. No new tests will run.'):'Hidden. Tests paused until this tab is visible.');await wait(5000);continue;}
       if(!state.token){const info=adapter.info||{};const enrollment=await post('join',{gpu:{vendor:info.vendor||'unknown',architecture:info.architecture||'unknown'}});
         Object.assign(state,{id:enrollment.id,token:enrollment.token,expires:enrollment.expires});save();controls();}
       const next=await post('next',{build});retry=1000;
@@ -55,8 +55,9 @@ async function loop(){
       state.pending={job:job.id,build,result};save();status('Reporting completed pass…');
       await sleep(1000); // no tight loop, including on fast devices
     }catch(e){
-      if(e.status===400 && state.pending){delete state.pending;state.paused=true;save();controls();status('Report rejected. Paused; no automatic rerun.');await wait(5000);continue;}
-      if(e.status===403){state={paused:true};save();controls();status('Enrollment rejected/expired. Resume to enroll again.');await wait(4000);continue;}
+      if(e.status===400 && state.pending){delete state.pending;state.paused=true;state.pauseReason='Report rejected. Paused; no automatic rerun.';save();controls();continue;}
+      if(e.status===403){const hint=e.refusal?.startsWith('origin-')?'Open the lab HTTPS root directly, then tap Resume testing.':'Tap Resume testing to enroll again.';
+        state={paused:true,pauseReason:`${e.message} (${e.refusal||'refused'}). ${hint}`};save();controls();continue;}
       status(`${e.message||e} · retrying connection`);await wait(retry);retry=Math.min(15000,retry*2);
     }
   }

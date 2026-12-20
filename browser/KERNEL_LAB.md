@@ -2,6 +2,8 @@
 
 This is a **separate tailnet page**, not remote access to someone's browser or the normal talking portrait. Open the lab root in a WebGPU-capable browser and leave the tab visible. Opening it enrolls that tab; the first decoder comparison starts without a click. The page shows a short device/session ID, progress, current build and last report. **Pause testing**, hide the page, or close it to stop accepting work. A submitted GPU operation may finish before cancellation. Keep the phone awake; this does not work around browser/OS suspension. Enrollment expires after eight hours.
 
+If an iPad shows **not enrolled / Resume testing**, open the HTTPS root in Safari rather than refreshing an old build-specific URL, then tap **Resume testing** once. A paused tab retains its choice in session storage. Enrollment errors on current builds show a persistent reason; `origin-null` or `origin-mismatch` is an HTTP enrollment problem, not a failed GPU kernel. Use the configured hostname and port. The page uses a same-origin referrer policy for enrollment so WebKit sends the actual Origin; the server still rejects missing, opaque and other origins.
+
 ## What runs automatically
 
 * Each pass uses deterministic synthetic features, the pinned original ORT WebGPU graph and **one** shipped candidate. No portrait, microphone, voice, TTS, speech plan or production kernel choice is involved. The first decoder download is about 31 MB, plus the runtime; warp weights are fetched only for warp jobs. A separate origin has its own browser model cache.

@@ -272,7 +272,9 @@ class Handler(DemoHandler):
     def end_headers(self):
         self.send_header("Content-Security-Policy", "frame-ancestors 'none'")
         self.send_header("X-Frame-Options", "DENY")
-        self.send_header("Referrer-Policy", "no-referrer")
+        # A no-referrer policy can also serialize Origin as null on same-origin
+        # POSTs in WebKit. Keep referral information on-origin only.
+        self.send_header("Referrer-Policy", "same-origin")
         super().end_headers()
 
     def send_head(self):
@@ -286,16 +288,28 @@ class Handler(DemoHandler):
             return None
         return super().send_head()
 
+    def refuse(self, reason):
+        self.log_message("Lab request refused: %s", reason)
+        self.send_response(403)
+        self.send_header("X-Lab-Refusal", reason)
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
     def do_POST(self):
         op = self.path.removeprefix("/lab/")
         if self.path != "/lab/" + op or op not in ("join", "next", "beat", "result"):
             return self.send_error(404)
-        if self.headers.get("Origin") != self.server.origin:
-            return self.send_error(403)
+        origin = self.headers.get("Origin")
+        if origin != self.server.origin:
+            reason = (
+                "origin-missing" if not origin else "origin-null" if origin == "null" else "origin-mismatch"
+            )
+            return self.refuse(reason)
         if self.headers.get_content_type() != "application/json":
             return self.send_error(415)
         if op != "join" and not self.headers.get("Authorization", "").startswith("Bearer "):
-            return self.send_error(403)
+            return self.refuse("credential-missing")
         try:
             length = int(self.headers.get("Content-Length", "0"))
             if not 0 < length <= 8192:
@@ -306,7 +320,7 @@ class Handler(DemoHandler):
                 raise TypeError("expected a JSON object")
             body = json.dumps(self.server.store.request(op, data, token)).encode()
         except PermissionError:
-            return self.send_error(403)
+            return self.refuse("enrollment-invalid")
         except (
             ValueError,
             KeyError,
