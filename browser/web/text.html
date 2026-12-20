@@ -23,15 +23,25 @@
 <button id="speak" disabled>Render and play</button> <button id="stop" hidden>Stop</button>
 <div id="status" role="status">Loading browser modules…</div><pre id="metrics"></pre>
 <script>addEventListener('error',e=>{document.querySelector('#status').textContent='Error: '+(e.message||'Could not load a required asset.');},true)</script>
-<script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/ort.webgpu.min.js"></script>
 <script type="module">
-import {Engine} from './engine.js';
+import {speechGate} from './speech-gate.js';
 import {LocalVoice,LowMemoryVoice,renderText} from './text-playback.js';
 const el = id => document.getElementById(id);
 const status = s => el('status').textContent = s;
 const stats = (key,data) => { el('metrics').textContent += `${key} ${JSON.stringify(data)}\n`; };
 const query=new URLSearchParams(location.search), live=['auto','5','fixed5'].includes(query.get('live')); // old demo links now open Auto
 const lowMemory=query.get('memory')==='low';
+const gate=speechGate(lowMemory?'low':'standard'),known=live && gate.cached();let tested=false,leaving=false;
+function audioPage(d){leaving=true;const u=new URL('speech-only.html',location.href);
+  u.searchParams.set('reason',d.reason==='measured'?'slow':d.reason);u.searchParams.set('profile',lowMemory?'low':'standard');
+  u.searchParams.set('live',query.get('live'));if(query.get('voice')==='puck-pilot')u.searchParams.set('voice','puck-pilot');location.replace(u);}
+async function startDemo(){
+if(known || (live && !navigator.gpu)){audioPage(known||{reason:'unavailable'});return;}
+if(live)gate.begin();
+const [{Engine}]=await Promise.all([import('./engine.js'),new Promise((resolve,reject)=>{
+  const s=document.createElement('script');s.onload=resolve;s.onerror=()=>reject(Error('Avatar runtime unavailable'));
+  s.src='https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/ort.webgpu.min.js';document.head.append(s);
+})]);
 const memoryLink=new URL(location.href);memoryLink.searchParams.set('memory',lowMemory?'standard':'low');
 const memSwitch=document.createElement('a');memSwitch.href=memoryLink;memSwitch.textContent=lowMemory?'Try standard mode':'Try low-memory mode';
 el('memory').append(lowMemory?'Low-memory mode · keep online for worker restarts. ':'Standard memory mode. ',memSwitch);
@@ -44,7 +54,7 @@ let playLive;
 if(live){
   ({playLive}=await import('./live-five.js'));
   document.title='Live speech — Local talking portrait';document.querySelector('h1').textContent=document.title;
-  el('intro').textContent='Auto measures this GPU while speech plays and adjusts the full-neural render rate up to 24 FPS. Keep this tab visible.';
+  el('intro').textContent='Auto uses audio only below 2 measured FPS; otherwise it adjusts the full-neural render rate up to 24 FPS. Keep this tab visible.';
   el('speech-rate-control').hidden=false;el('speech-rate').value=query.get('live')==='fixed5'?'fixed5':'auto';
   el('screen').hidden=true;el('live-screen').hidden=false;el('speak').textContent='Start live speech';
   el('live-link').href='text.html';el('live-link').textContent='Switch to 25 FPS video export';
@@ -52,7 +62,7 @@ if(live){
 const otherView=new URL(location.href);
 if(live)otherView.searchParams.delete('live');else otherView.searchParams.set('live','auto');
 el('live-link').href=otherView;
-const engine = new Engine({onStatus:status,lowMemory,decoderPrecision:mixed?'mixed-fp16':'fp32'}), voice = lowMemory ? new LowMemoryVoice() : new LocalVoice();
+const engine = new Engine({onStatus:status,lowMemory,decoderPrecision:mixed?'mixed-fp16':'fp32'});let voice;
 const switchMode=document.createElement('a'); switchMode.href=mixed?'text.html':'?precision=fp16';
 switchMode.textContent=mixed?'Use exact FP32':'Try experimental FP16';
 el('precision').append(mixed?'Experimental FP16 decoder requested (images may differ). ':'Exact neural renderer. ');
@@ -114,6 +124,7 @@ el('benchmark').onclick=async()=>{
     }});
     el('gpu-report').textContent=rows.join('\n')+
       (report.saved?'\nApplied and saved in this browser.':'\nApplied for this session only.');
+    if(live){const d=await gate.measure(engine);stats('render_speed',d);if(d.audioOnly){audioPage(d);return;}}
     lastReport=report;el('copy-gpu').disabled=false;stats('gpu_benchmark',report);status('Ready — GPU benchmark complete.');
   } catch(e){const message=e.name==='AbortError'?'Cancelled; no new profile saved.':'Benchmark failed: '+e.message;
     el('gpu-report').textContent=[...rows,message].join('\n');status('Ready — '+message);}
@@ -131,10 +142,13 @@ async function portrait(file,bundled=false) {
     if(live){const c=el('live-screen');c.width=screen.width;c.height=screen.height;
       c.getContext('bitmaprenderer').transferFromImageBitmap(await createImageBitmap(file,{resizeWidth:c.width,resizeHeight:c.height}));}
     stats('portrait',{register_ms:performance.now()-start,path:engine.timings.registration});
-    if(lowMemory && !voice.sampleRate){phase='preparing voice';status('caching voice for on-demand synthesis');await voiceReady();}
+    if(live && !tested){phase='speed check';let d;
+      try{d=await gate.measure(engine);}catch(e){stats('graphics_error',{message:String(e.message||e)});audioPage({reason:'unavailable'});return;}
+      stats('render_speed',d);tested=true;if(d.audioOnly){audioPage(d);return;}}
+    if(!voice?.sampleRate){phase='preparing voice';status('preparing local voice');await voiceReady();}
     status('Ready'); controls(true);
   } catch (e) {const detail=engine.registrationError||{stage:phase,message:String(e.message||e)};
-    stats('setup_error',detail);status(`Error: [${detail.stage}] ${detail.message}`);controls(false); }
+    gate.finish();stats('setup_error',detail);status(`Error: [${detail.stage}] ${detail.message}`);controls(false); }
 }
 el('photo').onchange = () => {
   const file = el('photo').files[0];
@@ -172,6 +186,7 @@ el('speak').onclick = async () => {
   } catch (e) { status(e.name==='AbortError'?'Ready — stopped.':'Error: '+e.message); } finally { controls(true); }
 };
 async function voiceReady(){
+    voice??=lowMemory?new LowMemoryVoice():new LocalVoice();
     if(query.get('voice')!=='puck-pilot')return voice.init();
     const {loadPilotVoice}=await import('./pilot-voice.js');
     const {modelURL}=await loadPilotVoice();await voice.init({modelURL});
@@ -179,7 +194,8 @@ async function voiceReady(){
 }
 try {
   const start=performance.now();
-  if(lowMemory)await engine.init();else await Promise.all([engine.init(),voiceReady()]);
+  const avatarReady=engine.init().catch(e=>{if(live){gate.finish();audioPage({reason:'unavailable'});}throw e;});
+  if(lowMemory||live)await avatarReady;else await Promise.all([avatarReady,voiceReady()]);
   const initMs=performance.now()-start;
   if(!hasBenchmark)el('gpu-report').textContent='This tab loaded an older engine. Open the latest demo link in a new tab; do not clear your model cache.';
   else if(lowMemory)el('gpu-report').textContent='GPU comparisons are disabled in low-memory mode to avoid holding duplicate kernels.';
@@ -190,10 +206,12 @@ try {
   });
   modelsReady = true;
   await portrait(selected || sample,!selected);
-  const avatar=engine.modelCache.stats, speech=voice.cacheStats || {hits:0,fetched:0,localBytes:0,notSaved:0};
+  if(!leaving){const avatar=engine.modelCache.stats, speech=voice?.cacheStats || {hits:0,fetched:0,localBytes:0,notSaved:0};
   const hits=avatar.hits+speech.hits, fetched=avatar.fetched+speech.fetched, unsaved=avatar.notSaved+speech.notSaved;
   el('model-cache').textContent=`Model cache: ${hits} files (${((avatar.localBytes+speech.localBytes)/1e6).toFixed(1)} MB) loaded locally; ${fetched} fetched.`+
     (unsaved?` ${unsaved} could not be saved for next time.`:'');
-  stats('models',{app_build:document.querySelector('meta[name="demo-build"]')?.content || 'checkout',gpu:engine.gpuInfo,load_ms:initMs,low_memory:lowMemory,tts_threads:voice.threads,cache:{avatar,speech}});
-} catch (e) { voice.close();status('Error: '+e.message+(/out of memory|allocation failed/i.test(e.message)?' — close other GPU tabs and reopen this page'+(lowMemory?' in a fresh tab.':' using low-memory mode.') : '')); }
+  stats('models',{app_build:document.querySelector('meta[name="demo-build"]')?.content || 'checkout',gpu:engine.gpuInfo,load_ms:initMs,low_memory:lowMemory,tts_threads:voice?.threads,cache:{avatar,speech}});}
+} catch (e) { gate.finish();voice?.close();status('Error: '+e.message+(/out of memory|allocation failed/i.test(e.message)?' — close other GPU tabs and reopen this page'+(lowMemory?' in a fresh tab.':' using low-memory mode.') : '')); }
+}
+startDemo().catch(e=>{gate.finish();if(live)audioPage({reason:'unavailable'});else status('Error: '+e.message);});
 </script></html>

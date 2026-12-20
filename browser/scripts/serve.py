@@ -34,7 +34,7 @@ class IsolatedHandler(SimpleHTTPRequestHandler):
         self.send_header('Cross-Origin-Opener-Policy', 'same-origin')
         # Low-memory speech needs no shared heap. WebKit otherwise blocks the
         # worker's cross-origin ES module imports under credentialless COEP.
-        low = path.endswith('/puck-sequential.html') or parse_qs(url.query).get('memory') == ['low'] and (
+        low = path.endswith(('/puck-sequential.html','/speech-only.html')) or parse_qs(url.query).get('memory') == ['low'] and (
             path.endswith(('/text.html','/voice-review.html')) or re.search(r'/piper-worker(?:\.[0-9a-f]{16})?\.js$', path)
         )
         self.send_header('Cross-Origin-Embedder-Policy', 'unsafe-none' if low else 'credentialless')
@@ -94,8 +94,8 @@ def stage_demo(dest, voice_pilot=False):
     # .git), ignored model experiments, a home directory or user uploads.
     web = ROOT / 'browser/web'
     modules = ('engine', 'gpu-compositor', 'live-five', 'live-rate', 'text-playback', 'piper-worker', 'model-cache',
-               'decoder-kernels', 'decoder-scratch', 'gpu-benchmark', 'mixed-decoder', 'pose-atlas', 'tiled-warp', 'warp-kernels', 'pilot-voice', 'tablet-clips')
-    assets = [web/'text.html', web/'example/face06.npz', *(web/f'{name}.js' for name in modules), web/'py/web_avatar.py', web/'py/pkg/manifest.json',
+               'decoder-kernels', 'decoder-scratch', 'gpu-benchmark', 'mixed-decoder', 'pose-atlas', 'tiled-warp', 'warp-kernels', 'pilot-voice', 'tablet-clips', 'speech-gate')
+    assets = [web/'text.html', web/'speech-only.html', web/'example/face06.npz', *(web/f'{name}.js' for name in modules), web/'py/web_avatar.py', web/'py/pkg/manifest.json',
               *(web/'py/pkg/ampixa_talkinghead'/f for f in FILES), web/'warp/head.onnx', web/'warp/tail.onnx',
               web/'warp/manifest.json', web/'decoder/manifest.json', web/'mixed/decoder-fp16.onnx',
               ROOT/'examples/faces/face06.jpg', ROOT/'examples/ATTRIBUTION.md',

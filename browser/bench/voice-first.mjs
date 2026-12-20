@@ -20,7 +20,15 @@ try {
   await page.goto(url);if(process.argv[3])await page.locator('#words').fill(process.argv[3]);await page.locator('#speak').click();
   await page.locator('#again').waitFor({timeout:180000});
   const metrics=await page.locator('#metrics').innerText();console.log(metrics);
-  assert.equal(avatarLoads,1);assert.doesNotMatch(metrics,/stage_error/);assert.match(metrics,/video_clip \{/);
+  assert.equal(avatarLoads,1);assert.doesNotMatch(metrics,/stage_error|graphics_error/);
+  if(metrics.includes('audio_only ')){
+    const decision=JSON.parse(metrics.split('audio_only ')[1].split('\n')[0]);assert.ok(decision.fps>0 && decision.fps<2);
+    assert.ok(await page.locator('#face').isHidden());assert.ok(await page.locator('#audio').isVisible());
+    await page.locator('#again').click();await page.locator('#speak').click();await page.locator('#again').waitFor({timeout:60000});
+    assert.match(await page.locator('#metrics').innerText(),/audio_only .*"cached":true/);assert.equal(avatarLoads,1);
+    console.log('verified cached voice without avatar startup');
+  }else{
+  assert.match(metrics,/video_clip \{/);
   const total=JSON.parse(metrics.split('voice_complete ')[1].split('\n')[0]).clips;
   if(process.argv[3])assert.ok(total>1);
   const rows=()=>page.evaluate(()=>document.querySelector('#metrics').textContent.split('\n').filter(x=>x.startsWith('video_clip ')).map(x=>JSON.parse(x.slice(11))));
@@ -38,4 +46,5 @@ try {
   });assert.ok(changed,'decoded video frames must change');console.log('verified changing decoded video',await rows());
   await page.locator('#again').click();await page.waitForFunction(()=>!document.querySelector('#speak').disabled);
   assert.match((await page.locator('#metrics').innerText()).trim(),/^app \{[^\n]*"playback":"buffered-video"\}$/);
+  }
 } finally {await browser.close();}

@@ -420,6 +420,24 @@ export class Engine {
       warp_backend:(this.optimizeWarp && this.tiledWarp?.backend) || 'ort'};
   }
 
+  // Four real FP32 frames with registered source features and changing keypoints.
+  // The first pays for lazy sessions, shader compilation and kernel qualification.
+  // No speech features, diffusion, video encoder or audio clock in this measurement.
+  async timeSpeechFrames(){
+    if(!this.avatar)throw Error('Register a portrait first');
+    this.status('Checking whether portrait rendering reaches 2 FPS…');
+    const plan=this.avatar.ambient('idle',1,1,FPS),comp=await this.#buildCompositor(plan),times=[];
+    try{
+      for(const i of [0,6,12,18]){
+        const start=performance.now();
+        const bitmap=await this.#withImage(plan,i,img=>comp.neuralBitmap(img));
+        try{await ort.env.webgpu.device.queue.onSubmittedWorkDone();}finally{bitmap.close();}
+        if(i)times.push(performance.now()-start);
+      }
+      return times;
+    }finally{comp.close();await this.#dropSessions('warp','decoder');}
+  }
+
   prepareLive5(audioFile,options={}) { return this.prepareLive(audioFile,{...options,mode:'fixed5'}); }
 
   // Auto needs all 25 Hz keypoints available to change cadence without replanning.

@@ -1,0 +1,21 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Local speech · audio only</title><style>body{font:1rem system-ui;max-width:42rem;margin:2rem auto;padding:0 1rem}textarea{width:100%}audio{display:block;margin:1rem 0}</style>
+<h1>Local speech · audio only</h1><p id="why"></p><label for="words">English text (up to 300 characters)</label>
+<textarea id="words" maxlength="300" rows="3">Hello! This voice is generated on this device.</textarea>
+<button id="speak" disabled>Speak</button> <button id="retest">Retest animation speed</button>
+<p id="status" role="status"></p><audio id="player" controls></audio>
+<script type="module">
+import {LocalVoice,wave} from './text-playback.js';import {speechGate,audioReason} from './speech-gate.js';
+const el=id=>document.getElementById(id),q=new URLSearchParams(location.search),low=q.get('profile')==='low',puck=q.get('voice')==='puck-pilot';
+const gate=speechGate(low?'low':'standard');el('why').textContent=audioReason(gate.cached()||{reason:q.get('reason')});
+el('retest').onclick=()=>{gate.reset();const u=new URL('text.html',location.href);u.searchParams.set('live',q.get('live')==='fixed5'?'fixed5':'auto');if(low)u.searchParams.set('memory','low');if(puck)u.searchParams.set('voice','puck-pilot');location.replace(u);};
+let url;el('speak').disabled=false;el('speak').onclick=async()=>{
+  const text=el('words').value.trim();if(!text)return;el('speak').disabled=true;el('player').pause();let v;
+  try{el('status').textContent='Synthesizing locally…';v=new LocalVoice({lowMemory:true});
+    const modelURL=puck?(await (await import('./pilot-voice.js')).loadPilotVoice()).modelURL:undefined;
+    await v.init({modelURL,maxThreads:1});const pcm=await v.synthesize(text);if(url)URL.revokeObjectURL(url);
+    el('player').src=url=URL.createObjectURL(wave(pcm,v.sampleRate));el('status').textContent='Ready.';
+    await el('player').play().catch(()=>el('status').textContent='Tap Play to listen.');
+  }catch(e){el('status').textContent='Error: '+e.message;}finally{v?.close();el('speak').disabled=false;}
+};
+</script></html>
