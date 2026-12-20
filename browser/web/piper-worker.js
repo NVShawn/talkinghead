@@ -31,7 +31,7 @@ async function synthesize(text) {
 self.onmessage = async ({data:{id, op, text, maxThreads, modelURL}}) => {
   let retrySingleThread = false;
   try {
-    if (op === 'init') {
+    if (op === 'init' || op === 'prefetch') {
       const threads = self.crossOriginIsolated && typeof SharedArrayBuffer !== 'undefined'
         ? Math.max(1,Math.min(4, maxThreads ?? 4, navigator.hardwareConcurrency || 1)) : 1;
       ort.env.wasm.numThreads = threads;
@@ -44,6 +44,9 @@ self.onmessage = async ({data:{id, op, text, maxThreads, modelURL}}) => {
       const [meta, bytes] = await Promise.all([cache.bytes(base+'.json'),cache.bytes(base)]);
       config = JSON.parse(new TextDecoder().decode(meta));
       if(config.num_speakers!==1 || config.phoneme_type!=='espeak' || !config.espeak?.voice?.startsWith('en') || !(config.audio?.sample_rate>0)) throw Error('Expected a single-speaker English eSpeak Piper voice');
+      if(op==='prefetch'){
+        self.postMessage({id,result:{sampleRate:config.audio.sample_rate,threads,cache:cache.stats}});return;
+      }
       retrySingleThread = threads > 1; // e.g. CSP forbids nested WASM workers
       session = await ort.InferenceSession.create(bytes, {executionProviders:['wasm']});
       self.postMessage({id, result:{sampleRate:config.audio.sample_rate,threads:ort.env.wasm.numThreads,cache:cache.stats}});

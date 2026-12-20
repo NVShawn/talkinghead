@@ -86,7 +86,7 @@ export async function playLive(engine,voice,text,canvas,ctx,signal,onUpdate=()=>
   } finally {
     stopped=true;clearTimeout(tailTimer);cancelAnimationFrame(raf);notify();signal.removeEventListener('abort',abort);
     if(source){source.onended=null;try {source.stop();}catch{}source.disconnect();}
-    await producer;for(const f of queue)f.bitmap.close();track.close();
+    await producer;for(const f of queue)f.bitmap.close();await track.close();
   }
 }
 

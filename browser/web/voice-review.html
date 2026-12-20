@@ -5,11 +5,13 @@
 <p>One authorized reference recording, no Kokoro preset. The teacher generated 64 training lines from the WAV. None of the three lines below were in training. Compare the speaker, not just the words.</p>
 <div id="reference"></div><div id="clips"></div>
 <h2>Try a new sentence</h2><textarea id="words" rows="2" maxlength="300">Is the little green door still open?</textarea>
-<button id="say" disabled>Synthesize in this browser</button> <a href="text.html?live=auto&amp;voice=puck-pilot">Try with the talking portrait</a>
+<button id="say" disabled>Synthesize in this browser</button> <a id="portrait" href="text.html?live=auto&amp;voice=puck-pilot">Try with the talking portrait</a>
 <p id="status" role="status">Reading pilot manifest…</p><audio id="output" controls></audio>
 <script type="module">
 import {LocalVoice,wave} from './text-playback.js';import {loadPilotVoice} from './pilot-voice.js';
-const el=id=>document.getElementById(id),voice=new LocalVoice();let model,loaded=false,url;
+const lowMemory=new URLSearchParams(location.search).get('memory')==='low';
+if(lowMemory)document.getElementById('portrait').href+='&memory=low';
+const el=id=>document.getElementById(id),voice=new LocalVoice({lowMemory});let model,loaded=false,url;
 function player(parent,label,path){const l=document.createElement('label'),a=document.createElement('audio');l.textContent=label;a.controls=true;a.preload='none';a.src=new URL(path,model.assets);l.append(a);parent.append(l);}
 try{model=await loadPilotVoice();if(model.hasReference)player(el('reference'),'Original character reference','reference.wav');
   else el('reference').textContent='The source WAV stays in the local authoring package; only generated examples are served here.';
@@ -18,7 +20,7 @@ try{model=await loadPilotVoice();if(model.hasReference)player(el('reference'),'O
   });el('say').disabled=false;el('status').textContent='Ready. First synthesis downloads and caches the pilot model.';
 }catch(e){el('status').textContent=e.message;voice.close();}
 el('say').onclick=async()=>{el('say').disabled=true;try{
-  if(!loaded){el('status').textContent='Loading pilot voice…';await voice.init({modelURL:model.modelURL});loaded=true;}
+  if(!loaded){el('status').textContent='Loading pilot voice…';await voice.init({modelURL:model.modelURL,maxThreads:lowMemory?1:4});loaded=true;}
   const start=performance.now(),pcm=await voice.synthesize(el('words').value.trim());
   if(url)URL.revokeObjectURL(url);url=URL.createObjectURL(wave(pcm,voice.sampleRate));el('output').src=url;
   el('status').textContent=`${(pcm.length/voice.sampleRate).toFixed(2)} seconds synthesized locally in ${((performance.now()-start)/1000).toFixed(2)} seconds.`;

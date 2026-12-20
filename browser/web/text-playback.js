@@ -1,13 +1,16 @@
 // Text -> mono PCM in a dedicated CPU/WASM worker. GPU inference remains on the main engine.
 
 export class LocalVoice {
-  constructor() {
+  constructor({lowMemory=false}={}) {
+    this.lowMemory=lowMemory;
     this.pending = new Map();
     this.id = 0;
     this.#open();
   }
   #open() {
-    const worker = this.worker = new Worker(new URL('./piper-worker.js',import.meta.url),{type:'module'});
+    const url=new URL('./piper-worker.js',import.meta.url);
+    if(this.lowMemory)url.searchParams.set('memory','low');
+    const worker = this.worker = new Worker(url,{type:'module'});
     worker.onmessage = ({data:{id,result,error,retrySingleThread,cacheStats}}) => {
       const task = this.pending.get(id);
       if (!task) return;
@@ -37,12 +40,30 @@ export class LocalVoice {
     }
     this.sampleRate=result.sampleRate;this.threads=result.threads;this.cacheStats=result.cache;
   }
+  prefetch(modelURL) { return this.#call('prefetch',undefined,1,modelURL); }
   synthesize(text) { return this.#call('speak',text); }
   close(error = Error('Voice closed.')) {
     this.worker?.terminate(); this.worker = null;
     for (const p of this.pending.values()) p.reject(error);
     this.pending.clear();
   }
+}
+
+// Keep the model in Cache Storage rather than leaving a second ORT heap resident
+// during rendering. Each utterance pays worker/session startup in exchange for RAM.
+export class LowMemoryVoice {
+  async init({modelURL}={}) {
+    this.modelURL=modelURL;this.threads=1;
+    const v=new LocalVoice({lowMemory:true});
+    try {const r=await v.prefetch(modelURL);this.sampleRate=r.sampleRate;this.cacheStats=r.cache;}
+    finally {v.close();}
+  }
+  async synthesize(text) {
+    const v=new LocalVoice({lowMemory:true});this.active=v;
+    try {await v.init({maxThreads:1,modelURL:this.modelURL});return await v.synthesize(text);}
+    finally {v.close();this.active=null;}
+  }
+  close(){this.active?.close();}
 }
 
 // Lossless PCM input to the exact same decode, motion, warp, decoder and mux path as audio-file input.

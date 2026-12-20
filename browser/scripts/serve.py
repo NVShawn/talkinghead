@@ -15,7 +15,7 @@ from ipaddress import ip_address, ip_network
 from pathlib import Path
 import shutil
 from tempfile import TemporaryDirectory
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from sync_pkg import FILES
 
@@ -25,13 +25,19 @@ DEMO = '/browser/web/text.html?live=auto'
 
 class IsolatedHandler(SimpleHTTPRequestHandler):
     def end_headers(self):
-        path = urlsplit(getattr(self, 'path', '')).path
+        url = urlsplit(getattr(self, 'path', ''))
+        path = url.path
         if re.search(r'\.[0-9a-f]{16}\.js$', path):
             self.send_header('Cache-Control', 'private, max-age=31536000, immutable')
         elif path.endswith(('.html', '.js', '.py')) or path == '/':
             self.send_header('Cache-Control', 'no-cache')
         self.send_header('Cross-Origin-Opener-Policy', 'same-origin')
-        self.send_header('Cross-Origin-Embedder-Policy', 'credentialless')
+        # Low-memory speech needs no shared heap. WebKit otherwise blocks the
+        # worker's cross-origin ES module imports under credentialless COEP.
+        low = parse_qs(url.query).get('memory') == ['low'] and (
+            path.endswith(('/text.html','/voice-review.html')) or re.search(r'/piper-worker(?:\.[0-9a-f]{16})?\.js$', path)
+        )
+        self.send_header('Cross-Origin-Embedder-Policy', 'unsafe-none' if low else 'credentialless')
         super().end_headers()
 
 

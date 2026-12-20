@@ -38,10 +38,11 @@ export function checkBrowser() {
 
 export class Engine {
   // base: where engine.js's py/ files live; models: where web/*.onnx and common/* live (default: the HF repo)
-  constructor({base = new URL(".", import.meta.url).href, models = HF_MODELS, optimizeWarp, optimizeDecoder, decoderPrecision = 'fp32', onStatus = () => {}, onDownload = () => {}} = {}) {
+  constructor({base = new URL(".", import.meta.url).href, models = HF_MODELS, optimizeWarp, optimizeDecoder, lowMemory=false, decoderPrecision = 'fp32', onStatus = () => {}, onDownload = () => {}} = {}) {
     this.base = base;
     this.models = models;
     this.modelCache = new ModelCache(AVATAR_CACHE);
+    this.lowMemory = lowMemory;
     this.optimizeWarp = optimizeWarp;
     this.optimizeDecoder = optimizeDecoder;
     if (!['fp32','mixed-fp16'].includes(decoderPrecision)) throw Error(`Unknown decoder precision: ${decoderPrecision}`);
@@ -65,6 +66,7 @@ export class Engine {
   // a model file from `models`, through Cache Storage; reports bytes to onDownload
   async #model(rel) {
     const url = new URL(rel, this.models).href;
+    if(this.lowMemory) return this.modelCache.bytes(url); // avoid a chunk list + Blob copy at peak load
     return this.modelCache.bytes(url, {onHit:()=>this.#got(rel,0,0,true), read:async r=>{
       const total = +r.headers.get("content-length") || 0, parts = [];
       const reader = r.body.getReader();
@@ -97,16 +99,31 @@ export class Engine {
     this.gpuInfo={vendor:adapter.info?.vendor || 'unknown',architecture:adapter.info?.architecture || 'unknown'};
     const appleMetal = adapter.info?.vendor === 'apple' && adapter.info?.architecture?.startsWith('metal');
 
-    this.status("loading Python runtime");
     const t0 = performance.now();
-    const [py, landmarker] = await Promise.all([this.#initPython(), this.#initLandmarker()]);
-    this.py = py;
-    this.landmarker = landmarker;
+    const names = ["motion_extractor", "appearance", "hubert_body", "hubert_out", "lmdm", "stitch", "warp", "decoder"];
+    if(this.lowMemory){
+      // Start the first ORT backend before Pyodide, MediaPipe or the voice runtime.
+      // Populate Cache Storage serially for reuse by later phases, without
+      // retaining all eight ONNX ArrayBuffers or constructing all eight sessions.
+      ort.env.wasm.numThreads=1;
+      this.status('starting single-thread avatar runtime');await this.#session('motion_extractor');
+      for(const name of names.slice(1)){
+        if(this.modelCache.stats.notSaved)break; // don't fetch and discard a whole batch if storage is full
+        this.status(`caching ${name}`);await this.#model(`web/${name}.onnx`);
+      }
+      this.status('loading Python runtime');this.py=await this.#initPython();
+    }else{
+      this.status('loading Python runtime');
+      [this.py,this.landmarker]=await Promise.all([this.#initPython(),this.#initLandmarker()]);
+    }
     globalThis.thNet = (name, feeds) => this.#run(name, feeds);
     globalThis.thAppearance = (img256) => this.#appearance(img256);
     globalThis.thMesh = (rgb, w, h) => this.#mesh(rgb, w, h);
     this.status("loading models");
-    const names = ["motion_extractor", "appearance", "hubert_body", "hubert_out", "lmdm", "stitch", "warp", "decoder"];
+    if(this.lowMemory){
+      this.optimizeWarp=this.optimizeDecoder=false;this.decoderPrecision='fp32';
+      this.timings.init_s=(performance.now()-t0)/1000;return;
+    }
     const bytes = await Promise.all(names.map((n) => this.#model(`web/${n}.onnx`)));
     for (let i = 0; i < names.length; i++) {
       this.status(`preparing model ${i + 1} / ${names.length}`);
@@ -153,6 +170,7 @@ export class Engine {
   }
 
   async benchmarkGPU({signal,onProgress=()=>{},onStage=()=>{}}={}){
+    if(this.lowMemory)throw Error('GPU comparisons require standard memory mode');
     if(!this.avatar || this.decoderPrecision!=='fp32')throw Error('Register a portrait in exact mode first');
     if(this.gpuTestRunning)throw Error('Benchmark already running');
     this.gpuTestRunning=true;
@@ -242,6 +260,11 @@ export class Engine {
     return this.sessions.get(name);
   }
 
+  async #dropSessions(...names){
+    if(!this.lowMemory)return;
+    for(const name of names){const sess=this.sessions.get(name);this.sessions.delete(name);await sess?.release();}
+  }
+
   // Python -> JS bridge: feeds {name: {data: TypedArray, shape}} -> {name: {data, shape}} (CPU copies)
   async #run(name, feeds) {
     const sess = await this.#session(name);
@@ -257,6 +280,7 @@ export class Engine {
     for (const [k, t] of Object.entries(out)) {
       res[k] = {data: t.location === "cpu" ? t.data : await t.getData(true), shape: t.dims};
     }
+    if(this.lowMemory && (name==='hubert_body'||name==='hubert_out'))await this.#dropSessions(name);
     return res;
   }
 
@@ -324,15 +348,23 @@ export class Engine {
     const {rgb, width, height} = await this.decodePhoto(photoFile);
     const img = this.wa.array(rgb, "uint8", [height, width, 3]);
     this.clearPoseAtlas();
-    if (this.avatar) this.avatar.destroy();
+    if (this.avatar) {this.avatar.destroy();this.avatar=null;}
     try {
+      if(this.lowMemory && this.fS){
+        this.fS.dispose();this.fS=null;this.photo=null;this.maps=null;
+        await this.#dropSessions('appearance');
+      }
+      this.landmarker ??= await this.#initLandmarker();
       this.avatar = await this.wa.WebAvatar.callPromising(img, this.kw);
     } catch (e) {
       throw new Error(pyError(e));
     } finally {
       img.destroy();
+      if(this.lowMemory){this.landmarker?.close();this.landmarker=null;await this.#dropSessions('motion_extractor');}
     }
-    const [bytes, w, h] = this.avatar.image().toJs();
+    const image=this.avatar.image();let pixels;
+    try{pixels=image.toJs();}finally{image.destroy();}
+    const [bytes, w, h] = pixels;
     this.photo = {rgb: bytes, width: w, height: h};
     this.maps = this.avatar.putback_maps();  // already a JS object (to_js in Python)
     this.timings.register_s = (performance.now() - t0) / 1000;
@@ -378,7 +410,7 @@ export class Engine {
     const comp = await this.#buildCompositor(plan), device = ort.env.webgpu.device;
     const slots = Math.min(Math.ceil(original.duration*poseHz),plan.n);
     const timings = {audio_decode_ms:decoded-start, motion_plan_ms:planned-decoded, compositor_ms:performance.now()-planned};
-    return {audio:original, slots, poseHz, timings, close:()=>comp.close(), render:async slot=>{
+    return {audio:original, slots, poseHz, timings, close:async()=>{comp.close();await this.#dropSessions('warp','decoder');}, render:async slot=>{
       if (!Number.isInteger(slot) || slot<0 || slot>=slots) throw RangeError('Invalid live pose index');
       const bitmap=await this.#withImage(plan,slot,img=>comp.neuralBitmap(img));
       try { await device.queue.onSubmittedWorkDone(); return bitmap; }
@@ -394,16 +426,16 @@ export class Engine {
       const kwargs = {wav, head_motion:headMotion, seed, frame_stride:frameStride};
       if (emotion != null) kwargs.emotion = emotion;
       return await this.avatar.plan.callPromisingKwargs(kwargs);
-    } catch (e) { throw Error(pyError(e)); } finally { wav.destroy(); }
+    } catch (e) { throw Error(pyError(e)); } finally { wav.destroy();await this.#dropSessions('hubert_body','hubert_out','lmdm','stitch'); }
   }
 
   async #withImage(plan, i, consume) {
     const key = kp => new ort.Tensor('float32', kp.subarray(i*63,(i+1)*63),[1,21,3]);
-    const warp = (this.optimizeWarp && this.tiledWarp) || this.sessions.get('warp');
+    const warp = (this.optimizeWarp && this.tiledWarp) || this.sessions.get('warp') || await this.#session('warp');
     const {feat} = await warp.run({f_s:this.fS, kp_s:key(plan.kp_s), kp_d:key(plan.kp_d)});
     try {
       const candidate = this.decoderPrecision === 'mixed-fp16' ? this.mixedDecoder : this.optimizeDecoder && this.fastDecoder;
-      const {img} = candidate ? await candidate.run({feat},this.fS) : await this.sessions.get('decoder').run({feat});
+      const {img} = candidate ? await candidate.run({feat},this.fS) : await (this.sessions.get('decoder') || await this.#session('decoder')).run({feat});
       try { return consume(img); } finally { img.dispose(); }
     } finally { feat.dispose(); }
   }
@@ -508,6 +540,7 @@ export class Engine {
       if (compositor !== this.poseAtlas?.compositor) compositor?.close();
       if (video.state !== "closed") video.close();
       if (audioEnc && audioEnc.state !== "closed") audioEnc.close();
+      await this.#dropSessions('warp','decoder');
     }
     return {blob:new Blob([done()], {type:"video/mp4"}), stats:{renderer,...this.renderBackends,
       decoder_first_frame_error:this.decoderPrecision === 'mixed-fp16' ? this.mixedDecoder?.check : undefined, neural_frames:cached ? 0 : (poses?.anchors.length ?? plan.n-reusedNeutral),

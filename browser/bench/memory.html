@@ -1,0 +1,23 @@
+<!doctype html><meta charset="utf-8"><title>Phase-scoped avatar sessions</title><pre id="out">running…</pre>
+<script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/ort.webgpu.min.js"></script>
+<script type="module">
+import {Engine} from '../web/engine.js';
+import {wave} from '../web/text-playback.js';
+const out=document.querySelector('#out');
+try {
+  const engine=new Engine({lowMemory:true});
+  function expect(...names){const actual=[...engine.sessions.keys()].sort().join();if(actual!==names.sort().join())throw Error(`Unexpected resident sessions: ${actual}`);}
+  await engine.init();expect('motion_extractor');
+  if(ort.env.wasm.numThreads!==1 || engine.fastDecoder || engine.tiledWarp)throw Error('Extra startup resources in low-memory mode');
+  const audio=wave(Float32Array.from({length:16000},(_,i)=>.1*Math.sin(i/12)),16000);
+  for(const photo of ['face06','face04']){
+    await engine.register(await(await fetch(`../../examples/faces/${photo}.jpg`)).blob());expect('appearance');
+    if(engine.landmarker)throw Error('Detector was not closed');
+    const track=await engine.prepareLive(audio);
+    try{expect('appearance');const bitmap=await track.render(0);bitmap.close();expect('appearance','warp','decoder');}
+    finally{await track.close();}
+    expect('appearance');
+  }
+  out.textContent='DONE: two portraits, phase-limited sessions and completed full-neural frames';
+} catch(e){out.textContent='ERROR '+(e.stack||e);}
+</script>

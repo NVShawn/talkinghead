@@ -4,7 +4,7 @@
 <h1>Local talking portrait</h1>
 <p id="intro">Models download on first use. After setup, the photo, text, voice and animation stay in this browser. Every frame is rendered with the full neural model before playback; generating the clip may take considerably longer than playing it.</p>
 <p id="model-cache" role="status">Checking this browser’s model cache…</p>
-<p id="precision"></p><p><a id="live-link" href="?live=auto">Try adaptive live speech (up to 24 FPS)</a></p>
+<p id="precision"></p><p id="memory"></p><p><a id="live-link" href="?live=auto">Try adaptive live speech (up to 24 FPS)</a></p>
 <label>Portrait (optional; starts with the example) <input id="photo" type="file" accept="image/*"></label>
 <video id="screen" controls playsinline aria-label="Full-neural portrait video"></video>
 <canvas id="live-screen" hidden aria-label="Live full-neural portrait"></canvas>
@@ -26,12 +26,19 @@
 <script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/ort.webgpu.min.js"></script>
 <script type="module">
 import {Engine} from './engine.js';
-import {LocalVoice,renderText} from './text-playback.js';
+import {LocalVoice,LowMemoryVoice,renderText} from './text-playback.js';
 const el = id => document.getElementById(id);
 const status = s => el('status').textContent = s;
 const stats = (key,data) => { el('metrics').textContent += `${key} ${JSON.stringify(data)}\n`; };
 const query=new URLSearchParams(location.search), live=['auto','5','fixed5'].includes(query.get('live')); // old demo links now open Auto
-const mixed = !live && query.get('precision') === 'fp16';
+const lowMemory=query.get('memory')==='low';
+const memoryLink=new URL(location.href);memoryLink.searchParams.set('memory',lowMemory?'standard':'low');
+const memSwitch=document.createElement('a');memSwitch.href=memoryLink;memSwitch.textContent=lowMemory?'Try standard mode':'Try low-memory mode';
+el('memory').append(lowMemory?'Low-memory mode · keep online for worker restarts. ':'Standard memory mode. ',memSwitch);
+if(lowMemory && query.get('voice')==='puck-pilot'){
+  const audioOnly=document.createElement('a');audioOnly.href='voice-review.html?memory=low';audioOnly.textContent='Puck audio only';el('memory').append(' · ',audioOnly);
+}
+const mixed = !lowMemory && !live && query.get('precision') === 'fp16';
 let playLive;
 if(live){
   ({playLive}=await import('./live-five.js'));
@@ -41,10 +48,14 @@ if(live){
   el('screen').hidden=true;el('live-screen').hidden=false;el('speak').textContent='Start live speech';
   el('live-link').href='text.html';el('live-link').textContent='Switch to 25 FPS video export';
 }
-const engine = new Engine({onStatus:status,decoderPrecision:mixed?'mixed-fp16':'fp32'}), voice = new LocalVoice();
+const otherView=new URL(location.href);
+if(live)otherView.searchParams.delete('live');else otherView.searchParams.set('live','auto');
+el('live-link').href=otherView;
+const engine = new Engine({onStatus:status,lowMemory,decoderPrecision:mixed?'mixed-fp16':'fp32'}), voice = lowMemory ? new LowMemoryVoice() : new LocalVoice();
 const switchMode=document.createElement('a'); switchMode.href=mixed?'text.html':'?precision=fp16';
 switchMode.textContent=mixed?'Use exact FP32':'Try experimental FP16';
-el('precision').append(mixed?'Experimental FP16 decoder requested (images may differ). ':'Exact neural renderer. ',switchMode);
+el('precision').append(mixed?'Experimental FP16 decoder requested (images may differ). ':'Exact neural renderer. ');
+if(!lowMemory)el('precision').append(switchMode);
 const hasBenchmark=typeof engine.benchmarkGPU==='function';
 const screen = el('screen');
 let selected, posterURL, clipURL, controller, loopMode, lastReport, modelsReady = false;
@@ -82,7 +93,7 @@ function clearClip() {
 }
 function controls(ready) {
   for(const id of ['speak','blink','idle','loop-off','loop-fps','speech-rate'])el(id).disabled=!ready;
-  el('photo').disabled=false;el('benchmark').disabled=!ready||mixed||!hasBenchmark;el('forget-gpu').disabled=!ready||!engine.savedGPUChoices;
+  el('photo').disabled=false;el('benchmark').disabled=!ready||mixed||lowMemory||!hasBenchmark;el('forget-gpu').disabled=!ready||!engine.savedGPUChoices;
 }
 el('copy-gpu').onclick=async()=>{
   try{await navigator.clipboard.writeText(JSON.stringify(lastReport,null,2));status('Copied GPU benchmark result.');}
@@ -118,6 +129,7 @@ async function portrait(file) {
     if(live){const c=el('live-screen');c.width=screen.width;c.height=screen.height;
       c.getContext('bitmaprenderer').transferFromImageBitmap(await createImageBitmap(file,{resizeWidth:c.width,resizeHeight:c.height}));}
     stats('portrait',{register_ms:performance.now()-start});
+    if(lowMemory && !voice.sampleRate){status('caching voice for on-demand synthesis');await voiceReady();}
     status('Ready'); controls(true);
   } catch (e) { status('Error: '+e.message); controls(false); }
 }
@@ -156,27 +168,29 @@ el('speak').onclick = async () => {
     }
   } catch (e) { status(e.name==='AbortError'?'Ready — stopped.':'Error: '+e.message); } finally { controls(true); }
 };
-try {
-  const start = performance.now();
-  const voiceReady=async()=>{
+async function voiceReady(){
     if(query.get('voice')!=='puck-pilot')return voice.init();
     const {loadPilotVoice}=await import('./pilot-voice.js');
     const {modelURL}=await loadPilotVoice();await voice.init({modelURL});
     stats('voice',{name:'Puck · WAV-to-Piper pilot'});
-  };
-  await Promise.all([engine.init(),voiceReady()]);
+}
+try {
+  const start=performance.now();
+  if(lowMemory)await engine.init();else await Promise.all([engine.init(),voiceReady()]);
+  const initMs=performance.now()-start;
   if(!hasBenchmark)el('gpu-report').textContent='This tab loaded an older engine. Open the latest demo link in a new tab; do not clear your model cache.';
+  else if(lowMemory)el('gpu-report').textContent='GPU comparisons are disabled in low-memory mode to avoid holding duplicate kernels.';
   else if(mixed)el('gpu-report').textContent='Switch to exact mode to benchmark kernels.';
   else if(engine.savedGPUChoices)el('gpu-report').textContent=`Saved selection: warp ${engine.savedGPUChoices.warp} · decoder ${engine.savedGPUChoices.decoder}.`;
-  const avatar=engine.modelCache.stats, speech=voice.cacheStats;
-  const hits=avatar.hits+speech.hits, fetched=avatar.fetched+speech.fetched, unsaved=avatar.notSaved+speech.notSaved;
-  el('model-cache').textContent=`Model cache: ${hits} files (${((avatar.localBytes+speech.localBytes)/1e6).toFixed(1)} MB) loaded locally; ${fetched} fetched.`+
-    (unsaved?` ${unsaved} could not be saved for next time.`:'');
-  stats('models',{app_build:document.querySelector('meta[name="demo-build"]')?.content || 'checkout',gpu:engine.gpuInfo,load_ms:performance.now()-start,tts_threads:voice.threads,cache:{avatar,speech}});
   const sample = selected || await fetch('../../examples/faces/face06.jpg').then(r=>{
     if (!r.ok) throw Error('Sample portrait unavailable'); return r.blob();
   });
   modelsReady = true;
   await portrait(selected || sample);
-} catch (e) { voice.close(); status('Error: '+e.message); }
+  const avatar=engine.modelCache.stats, speech=voice.cacheStats || {hits:0,fetched:0,localBytes:0,notSaved:0};
+  const hits=avatar.hits+speech.hits, fetched=avatar.fetched+speech.fetched, unsaved=avatar.notSaved+speech.notSaved;
+  el('model-cache').textContent=`Model cache: ${hits} files (${((avatar.localBytes+speech.localBytes)/1e6).toFixed(1)} MB) loaded locally; ${fetched} fetched.`+
+    (unsaved?` ${unsaved} could not be saved for next time.`:'');
+  stats('models',{app_build:document.querySelector('meta[name="demo-build"]')?.content || 'checkout',gpu:engine.gpuInfo,load_ms:initMs,low_memory:lowMemory,tts_threads:voice.threads,cache:{avatar,speech}});
+} catch (e) { voice.close();status('Error: '+e.message+(/out of memory|allocation failed/i.test(e.message)?' — close other GPU tabs and reopen this page'+(lowMemory?' in a fresh tab.':' using low-memory mode.') : '')); }
 </script></html>
