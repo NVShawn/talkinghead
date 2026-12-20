@@ -29,7 +29,7 @@ async function synthesize(text) {
 }
 
 self.onmessage = async ({data:{id, op, text, maxThreads, modelURL}}) => {
-  let retrySingleThread = false;
+  let retrySingleThread = false,stage='voice assets';
   try {
     if (op === 'init' || op === 'prefetch') {
       const threads = self.crossOriginIsolated && typeof SharedArrayBuffer !== 'undefined'
@@ -48,11 +48,13 @@ self.onmessage = async ({data:{id, op, text, maxThreads, modelURL}}) => {
         self.postMessage({id,result:{sampleRate:config.audio.sample_rate,threads,cache:cache.stats}});return;
       }
       retrySingleThread = threads > 1; // e.g. CSP forbids nested WASM workers
+      stage='Piper WASM session startup';
       session = await ort.InferenceSession.create(bytes, {executionProviders:['wasm']});
       self.postMessage({id, result:{sampleRate:config.audio.sample_rate,threads:ort.env.wasm.numThreads,cache:cache.stats}});
     } else {
+      stage='Piper synthesis';
       const pcm = await synthesize(text);
       self.postMessage({id,result:pcm},[pcm.buffer]);
     }
-  } catch (e) { self.postMessage({id,error:String(e.message || e),retrySingleThread,cacheStats:cache.stats}); }
+  } catch (e) { self.postMessage({id,error:`${stage}: ${e.message || e}`,retrySingleThread,cacheStats:cache.stats}); }
 };

@@ -34,7 +34,7 @@ class IsolatedHandler(SimpleHTTPRequestHandler):
         self.send_header('Cross-Origin-Opener-Policy', 'same-origin')
         # Low-memory speech needs no shared heap. WebKit otherwise blocks the
         # worker's cross-origin ES module imports under credentialless COEP.
-        low = parse_qs(url.query).get('memory') == ['low'] and (
+        low = path.endswith('/puck-sequential.html') or parse_qs(url.query).get('memory') == ['low'] and (
             path.endswith(('/text.html','/voice-review.html')) or re.search(r'/piper-worker(?:\.[0-9a-f]{16})?\.js$', path)
         )
         self.send_header('Cross-Origin-Embedder-Policy', 'unsafe-none' if low else 'credentialless')
@@ -110,7 +110,7 @@ def stage_demo(dest, voice_pilot=False):
         if m.get('version') != 1 or m.get('character') != 'puck' or not re.fullmatch(r'[a-f0-9]{64}', m['revision']) or len(m['heldout']) != 3:
             raise ValueError('Invalid Puck pilot manifest')
         folder = src.parent / m['revision']
-        assets += [web/'voice-review.html', folder/'voice.onnx', folder/'voice.onnx.json',
+        assets += [web/'voice-review.html', web/'puck-sequential.html', folder/'voice.onnx', folder/'voice.onnx.json',
                    *(folder/f'{kind}-{i}.wav' for kind in ('base','teacher','student') for i in range(3))]
         manifest = dest / src.relative_to(ROOT)
         manifest.parent.mkdir(parents=True, exist_ok=True)

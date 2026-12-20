@@ -1,0 +1,44 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Puck · voice first</title>
+<style>body{font:1rem system-ui;max-width:42rem;margin:1.5rem auto;padding:0 1rem}button{margin:.6rem 0}textarea,canvas{width:100%;box-sizing:border-box}canvas{object-fit:contain;max-height:45vh}pre{white-space:pre-wrap;overflow-wrap:anywhere}</style>
+<h1>Puck · voice first</h1><p>Puck speaks locally, then the browser closes the voice worker and starts the portrait. Use one sentence per page load. Keep this tab online.</p>
+<label for="words">English text (up to 300 characters)</label><textarea id="words" rows="2" maxlength="300">Hello from Puck!</textarea>
+<button id="speak" disabled>Speak and animate</button> <button id="again" hidden>Start a new sentence</button>
+<p id="status" role="status">Loading…</p><canvas id="face" hidden aria-label="Animated portrait"></canvas><pre id="metrics"></pre>
+<script type="module">
+import {LocalVoice} from './text-playback.js';
+import {loadPilotVoice} from './pilot-voice.js';
+const el=id=>document.getElementById(id),status=s=>el('status').textContent=s;
+const stats=(key,data)=>el('metrics').textContent+=key+' '+JSON.stringify(data)+'\n';
+el('again').onclick=()=>location.reload();
+status('Ready — enter a sentence.');el('speak').disabled=false;
+el('speak').onclick=async()=>{
+  const sentence=el('words').value.trim();if(!sentence){status('Enter a sentence first.');return;}
+  el('speak').disabled=true;el('words').disabled=true;
+  let stage='audio output',ctx;
+  try {
+    ctx=new AudioContext();await ctx.resume();
+    stage='Piper setup';status('Starting Puck’s voice…');
+    const {modelURL}=await loadPilotVoice(),v=new LocalVoice({lowMemory:true});let pcm,rate;
+    const start=performance.now();
+    try {
+      await v.init({modelURL,maxThreads:1});rate=v.sampleRate;
+      stage='Piper synthesis';status('Synthesizing on this device…');pcm=await v.synthesize(sentence);
+    } finally {v.close();}
+    const voiceMs=performance.now()-start;
+    stats('voice_complete',{sample_rate:rate,samples:pcm.length,tts_and_setup_ms:Math.round(voiceMs)});
+    // No avatar runtime (even its module graph) starts until the worker is terminated.
+    stage='avatar runtime';status('Speech ready. Starting the portrait…');
+    await new Promise((resolve,reject)=>{const s=document.createElement('script');s.onload=resolve;s.onerror=()=>reject(Error('Avatar runtime download failed'));s.src='https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/ort.webgpu.min.js';document.head.append(s);});
+    const {Engine}=await import('./engine.js'),engine=new Engine({onStatus:status,lowMemory:true});await engine.init();
+    stage='portrait registration';const r=await fetch('../../examples/faces/face06.jpg');if(!r.ok)throw Error('Example portrait unavailable');
+    await engine.register(await r.blob(),{usePreparedExample:true});stats('portrait',{path:engine.timings.registration});
+    const canvas=el('face');canvas.width=engine.photo.width;canvas.height=engine.photo.height;canvas.hidden=false;
+    stage='motion and playback';const {playLive}=await import('./live-five.js');
+    const result=await playLive(engine,{sampleRate:rate,threads:1,synthesize:async()=>pcm},sentence,canvas,ctx,new AbortController().signal,
+      s=>status(`Speaking · ${s.presented} frames shown`));
+    stats('live',{audio_s:result.audio_s,presented:result.presented,decoder_precision:result.decoder_precision});status('Finished.');
+  } catch(e){const message=String(e.message||e);stats('stage_error',{stage,message});status(`Error: [${stage}] ${message}`);}
+  finally {el('again').hidden=false;if(ctx)await ctx.close();}
+};
+</script></html>

@@ -37,6 +37,7 @@ const memSwitch=document.createElement('a');memSwitch.href=memoryLink;memSwitch.
 el('memory').append(lowMemory?'Low-memory mode · keep online for worker restarts. ':'Standard memory mode. ',memSwitch);
 if(lowMemory && query.get('voice')==='puck-pilot'){
   const audioOnly=document.createElement('a');audioOnly.href='voice-review.html?memory=low';audioOnly.textContent='Puck audio only';el('memory').append(' · ',audioOnly);
+  const first=document.createElement('a');first.href='puck-sequential.html';first.textContent='Run Puck’s voice before loading the example portrait';el('memory').append(' · ',first);
 }
 const mixed = !lowMemory && !live && query.get('precision') === 'fp16';
 let playLive;
